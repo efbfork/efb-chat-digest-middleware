@@ -1,0 +1,254 @@
+# Design: daily chat digest for ETM
+
+An EFB middleware that, once a day, summarizes yesterday's bridged group chat in each Telegram Topic and posts a
+short overview of the whole group in General. It runs inside the EFB bot next to EFB Telegram Master (ETM) and
+reads the messages ETM already stores in PostgreSQL.
+
+All numbers below come from the production database over the 30 Beijing days up to 2026-12-14 (read-only
+queries) and from OpenAI's published GPT-6 Luna prices and vision rules, read on 2026-12-15.
+
+## 1. What the summary is for
+
+Someone who did not follow a busy day in dozens of bridged QQ/WeChat groups wants to learn in about a minute what
+happened, and to jump to the original messages when a point interests them. Everything else follows from that:
+
+- One short summary per Topic, posted in that Topic, so each conversation gets its own digest where it happened.
+- One summary per Telegram group, posted in General, that names each Topic's main points and links to that
+  Topic's summary.
+- Every point links back to the messages it is based on.
+- It costs under 50 USD a month in the worst case, not the typical case.
+- It never posts the same day twice and never posts a link the plugin did not take from the chat itself.
+
+The style copies [telegram-summary-bot](https://github.com/asukaminato0721/telegram-summary-bot) (section 7). That
+bot summarizes whole groups; this one adds the Topic level.
+
+## 2. What is read
+
+**Source.** The `msglog` table of ETM's database, through ETM's own models and connection
+(`coordinator.master.db`). The plugin opens no database connection and needs no database password of its own.
+Rows hold the last edited state of each message, so the summary reads final text.
+
+**Day.** One Beijing calendar day: `msglog.time` is naive UTC, so day D is `[D-1 16:00, D 16:00)` UTC.
+
+**Which Telegram chats.** Only chats listed in `chats` (section 8). An empty list means the plugin does nothing.
+Why: posting into a group is visible to everyone in it; each group is switched on deliberately.
+
+**Which messages in those chats.** Only rows whose source chat (`slave_origin_uid`) is a QQ/WeChat *group*
+according to ETM's `slavechatinfo`. Rows from private chats (DMs) and from sources of unknown type are left out.
+Why: one Telegram forum often holds DM Topics next to group Topics (the largest has 35 group, 144 private and 121
+unknown-type sources). Sending someone's private messages to a model and summarizing them into a group's General
+would leak them. Leaving out unknown types errs on the side of privacy.
+
+**Which Topic a row belongs to.** `master_message_thread_id` when present; otherwise the Topic that `topicassoc`
+binds to (Telegram chat, `slave_origin_uid`); otherwise General. Why: photos, stickers and plain-text rows written
+by older ETM versions carry no thread id. On 2026-12-14, 15,298 of 15,581 rows got a Topic this way, 9,155 of them
+only through `topicassoc`, and no row in a forum chat was left without one. Newer ETM versions store the thread id
+on every row; the fallback then simply finds nothing to do.
+
+**Aggregated messages.** Most text arrives as one Telegram message that collects 1 to 35 source messages. Its
+`pickle['aggregate']` lists the children (author, time, status) and their UTF-16 offsets into the text. The plugin
+keeps only children with status `active` and slices their text by those offsets. Why: removed and redirected
+children stay in `msglog.text`; reading the plain text would summarize retracted messages.
+
+**Other rows.** Text is the message body; the author name comes from the member's `slavechatinfo` row. A shared
+link card (`pickle['attributes']`) adds its title and URL as text; many link cards have no body at all, so
+without this they would be invisible. Media rows are handled in section 5.
+
+**Not read.** The plugin's own summaries are sent outside `msglog`, so they never come back as chat the next day.
+A Topic-day with 10 rows or fewer gets no summary, the same cut-off the reference bot uses for groups: a summary of two messages is
+noise.
+
+## 3. When it runs
+
+A daemon thread, started in the middleware's `__init__`, waits until `run_at` (Beijing time, default `00:30`)
+and then summarizes the previous day. It sleeps with `Event.wait`, the same pattern ETM uses for its daily chat
+sweep. Why inside the bot: installing is one package plus one config line, there is no host timer to keep in step
+with the bot, and the thread can use ETM's database and bots directly. The middleware passes every message through
+unchanged; it only needs to be loaded.
+
+On start, if yesterday is not marked done and `run_at` has passed, it runs at once. That is the whole catch-up:
+only yesterday, never older days.
+
+## 4. Reading a long day: calls of about 50k tokens
+
+Each model call gets at most **49,000 input tokens**, with up to 1,000 more for the answer. Why: the model accepts
+far more, but very long prompts are where models lose detail, and a fixed small size keeps each call's cost and
+worst case predictable.
+
+The plugin counts tokens locally with a deliberately high estimate: **1 token per character** of text (the
+o200k tokenizer measured 0.729 on this chat), **12 tokens per row** for key, name and time, **308 per image**
+(section 5), and 300 for the instructions. It does not call a token-counting endpoint first; the real counts come
+back in each answer's `usage` and are what the budget records.
+
+- A Topic-day that fits in one call is summarized in one call.
+- Otherwise rows are cut, in time order, into parts of up to 49,000 tokens. Each part gets a note call (at most
+  400 output tokens) that lists what was discussed, with times and message keys. A final call reads all notes and
+  writes the summary. Notes keep the times so a later correction wins over an earlier statement.
+
+The busiest Topic-day had 1,951 rows, 239,397 characters and 688 distinct images: about 475,000 tokens, so about
+10 parts and a final call reading about 4,300 tokens. One final call has room for about 120 notes, twelve times
+the worst day, so there is no second merge level.
+
+The group overview reads the finished Topic summaries of that chat (at most 1,000 tokens each, at most 11 active
+Topics in one chat on the busiest day), which fits in one call.
+
+## 5. Images
+
+These chats are full of stickers and memes, and the budget counts every image, so images are read but
+cheaply and only once.
+
+- **Which:** Photo, static Sticker, and Document rows with an `image/*` MIME type. Animated and video stickers
+  (`.tgs`, `.webm`) and Animations (GIF/MP4) become a text placeholder such as `[动图]`: the model does not accept
+  animated images, and taking a frame with ffmpeg is a feature cut to stay small.
+- **Dedup:** within one Topic-day, the first row with a given `file_unique_id` sends the image; later rows with
+  the same id get the text `[同 m17 的图片]` (same image as message m17). Dedup covers the whole Topic-day before
+  it is cut into parts, so an image is never sent twice. Over 30 days, removing same-file repeats per Topic-day
+  cut 29,170 of 175,340 static image sends (16.6%).
+- **Size:** the image is fetched through ETM (`bot_manager.get_file` with the bot that sent it), shrunk with
+  Pillow to fit 512×512, re-encoded as JPEG and sent inline as base64 with `detail: low`. At that size an image is
+  at most 16×16 = 256 patches of 32 px; with the 1.2 multiplier listed for GPT-5.6 Luna that is **308 tokens**
+  at most. GPT-6 Luna's own multiplier is not published; the first real call's `usage` shows it, and section 6
+  shows the ceiling holds even at three times this number. The Telegram file URL contains the bot token, so the
+  plugin sends bytes, never the URL, and never logs it.
+- **Failure:** if an image cannot be fetched or decoded, the row gets `[图片无法读取]` and the summary goes on.
+
+## 6. Cost ceiling: 50 USD a month, hard stop
+
+**Worst case.** Assume every day of a 31-day month is the busiest day seen (16,718 rows, 1.93 M characters,
+7,114 distinct images over 244 Topic-days), 1 token per character, 308 tokens per image, 12 per row, 1,000 output
+tokens per Topic summary, 400 per note and 600 per group overview:
+
+| per day | tokens | USD |
+|---|---:|---:|
+| input: text 1.93 M + images 2.19 M + row overhead 0.20 M + instructions and notes 0.25 M | 4.6 M | 0.46 |
+| output | 0.32 M | 0.16 |
+
+At GPT-6 Luna prices (0.10 USD per 1 M input, 0.01 cached, 0.50 output; reasoning set to `none`) that is about
+**19 USD a month**. The same rules applied to the real 30 days give about 12.60 USD. If images cost three times
+the assumed 308 tokens, the worst month is about 33 USD. So in normal use the ceiling is never reached.
+
+**Enforcement.** The ceiling is there for what the estimate cannot see: a price change, another model in the
+config, a bug that loops. Before every call the plugin adds this month's recorded spend to the call's maximum cost
+(estimated input plus full output allowance at the configured prices). If that would pass `monthly_budget_usd`
+(default 50), it makes no more model calls until the next Beijing month: the remaining Topics of the day get no
+summary and a warning is logged. After every call the real `usage` (input, cached input, output including
+reasoning) is priced and added to the month's spend, which is saved to disk at once. Because every call is checked
+in advance, the overshoot is limited to one call's estimate error, well under one cent (a full call costs at most
+0.0054 USD). Retries are counted like any call.
+
+No downgrade path (text-only mode when the money runs low): with the worst month at 19 to 33 USD it would be code
+for a case that should not happen.
+
+## 7. Links back to the original messages
+
+The model never sees or writes a URL. Each row in a Topic-day gets a short key in time order (`m1`, `m2`, …; all
+children of one aggregated message share its key, since they are one Telegram message). The model cites keys,
+`[引用1](m17)`; the plugin replaces each key with `https://t.me/c/<chat>/<thread>/<message>`, built from the
+row's `master_msg_id` (`<chat id>.<message id>`, with `-100` stripped from the chat id) and its Topic. A key that
+was not in the input is dropped and its label stays as plain text.
+
+Why: the model cannot invent or garble a link (the reference bot has to repair `tme.cat` in its answers), and keys
+are cheaper than URLs: in a test over 30 days of rows, full URLs added 2.5 M tokens, about 7% of all text.
+
+The group overview gives each Topic summary a key `t1`, `t2`, …, mapped to the link of the summary message just
+posted in that Topic (its id comes from ETM's send receipt). A point in General leads to the Topic summary, and
+that summary leads to the messages. Telegram `t.me/c/` links work for members of the group; chats that are not
+supergroups have no such link, so their keys render as plain labels.
+
+## 8. Output format
+
+The same shape as the reference bot: a header line, then the whole summary folded in an expandable quote.
+
+```
+下面由 gpt-6-luna 概括群聊信息
+┃ 本日群聊总结如下：
+┃ 1. 集合时间改到九点半，下午发了新海报。有人问下雨怎么办，还没定。[引用1] [新海报]
+┃ 2. 有人翻出去年迷路的照片，大家开始刷「我到了，你们在哪」的表情包。[引用2]
+```
+
+- The instructions are the reference bot's prompt (one numbered point per subject, describe images inside the
+  point, cite as `[引用1]` / `[关键字1]`, start with "本日群聊总结如下："), with two changes: cite keys instead of
+  URLs, and write plain text without other markup.
+- The plugin HTML-escapes the answer, turns `[label](key)` into `<a href>`, wraps the body in
+  `<blockquote expandable>` and sends with `parse_mode=HTML` through ETM's `bot_manager.send_message`. Why HTML
+  rather than MarkdownV2: the only markup is links and one quote, and HTML escaping is three characters instead of
+  eighteen.
+- The group overview has the same header and shape; its points name Topics and link with `t` keys. If some
+  Topics could not be summarized it ends with a fixed line, `（另有 N 个 Topic 未能生成总结）`.
+- The group overview is posted only when the chat had at least two Topic summaries that day; otherwise it would
+  repeat the only one.
+- Telegram allows 4,096 characters per message. A 1,000-token answer stays under that in Chinese; if a rendered
+  summary is still longer, it is cut after the last whole point that fits and ends with `……`.
+
+## 9. Failures and re-runs
+
+**State file.** `state.json` in the middleware's data directory records, per day, the message id of each summary
+posted (per Telegram chat and Topic) and whether the day is done, plus the spend per month. It is rewritten
+(write to a temp file, then rename) right after each send and each model call. ETM's tables are never written.
+
+- **Restart mid-day:** the day resumes; Topics with a recorded message id are skipped, so nothing is posted twice.
+  A crash between Telegram accepting a message and the state write could repeat one summary; that window is one
+  file write.
+- **Model call fails:** timeouts, HTTP 429 and 5xx are retried up to two more times with a pause. After that the
+  Topic is skipped for the day, logged, and counted in the group overview's closing line.
+- **Send fails** (no rights in that Topic or General, Topic closed): logged, recorded as failed, not retried. The
+  group overview leaves that Topic out.
+- **Budget stop:** see section 6.
+- **Re-running a day:** delete that day from `state.json` and restart EFB; this works only for yesterday. Older
+  days are not re-run.
+
+## 10. Configuration
+
+`<profile>/chat.digest/config.yaml`, read once at start:
+
+```yaml
+api_key: sk-...                 # required; without it the plugin logs an error and stays idle
+base_url: https://api.openai.com/v1
+model: gpt-6-luna               # also shown in the header line
+chats: []                       # Telegram chat ids to summarize; empty = off
+run_at: "00:30"                 # Beijing time
+monthly_budget_usd: 50
+price_per_million: {input: 0.10, cached_input: 0.01, output: 0.50}   # must match model
+dry_run: false                  # true: write the messages to <data dir>/dry-run/<date>.html instead of sending
+```
+
+Enable it with `chat.digest` under `middlewares:` in the profile's `config.yaml`. `dry_run` exists so the output
+can be checked on real chats before anything is posted; a dry run records spend but not posted messages, and its
+group overview has no links to Topic summaries since none were sent.
+
+The model is called through the Responses API with `httpx`, which the EFB environment already has, so no OpenAI
+SDK is added. Text and images go in one `input` list, each image right after its row's text.
+
+## 11. Size, and what was left out
+
+Target: about **500 lines of plugin code** at most, cutting features rather than going over.
+
+| part | lines (estimate) |
+|---|---:|
+| config, thread, schedule, state file | 80 |
+| reading rows, Topic resolution, aggregates, link cards | 120 |
+| images: fetch, dedup, resize | 60 |
+| parts, model calls, budget | 120 |
+| rendering, sending, group overview | 80 |
+| **plugin code** | **≈ 460** |
+| tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge) | ≈ 250 |
+| README (install, enable, dry run) | ≈ 60 |
+
+Proposed, not built:
+
+- a frame from GIFs and animated stickers instead of a placeholder;
+- skipping near-identical images (same meme re-encoded), beyond identical files;
+- a text-only mode before the budget stop;
+- bot commands (summarize now, re-run a date), backfilling older days;
+- reply and forward context in the input;
+- memory across days;
+- OpenAI Batch or Flex (half price, but answers can take hours);
+- editing the group overview after a failed Topic is redone.
+
+## 12. Dependence on ETM
+
+No ETM change is needed. The plugin reads ETM's models (`msglog`, `topicassoc`, `slavechatinfo`), the aggregate
+payload in `pickle`, and uses `bot_manager.get_file` and `bot_manager.send_message`. The cost of not owning these
+is that an ETM refactor can break the plugin; the tests build ETM's own tables, so a schema change fails them
+rather than production. The README names the oldest ETM commit tested. Python 3.10 or newer, matching the
+production environment.
