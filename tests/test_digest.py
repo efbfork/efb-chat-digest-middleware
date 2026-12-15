@@ -104,9 +104,9 @@ def image(tmp_path):
 message_ids = itertools.count(100)
 
 
-def add(origin, minute, text="", thread=None, media_type="Text", photo=None, misc=None):
+def add(origin, minute, text="", thread=None, media_type="Text", photo=None, misc=None, chat=CHAT):
     MsgLog.create(
-        master_msg_id=f"{CHAT}.{next(message_ids)}",
+        master_msg_id=f"{chat}.{next(message_ids)}",
         slave_message_id="s",
         text=text,
         slave_origin_uid=origin,
@@ -160,7 +160,7 @@ def busy_day():
     )
     add(HIKING, 2, media_type="Photo", photo="same-photo")
     add(HIKING, 3, media_type="Photo", photo="same-photo")
-    add(HIKING, 4, "看这个", misc={"attributes": [LinkAttribute(title="路线图", url="https://example.com/r")]})
+    add(HIKING, 4, "看这个", misc={"attributes": LinkAttribute(title="路线图", url="https://example.com/r")})
     for minute in range(5, 13):
         add(HIKING, minute, f"消息 {minute}")
         add(GAMES, minute, f"桌游 {minute}", thread="7")
@@ -259,3 +259,37 @@ def test_budget_stops_calls_before_they_could_pass_the_limit(etm, tmp_path, imag
     month = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).strftime("%Y-%m")
     saved = json.loads((tmp_path / "data" / "state.json").read_text())
     assert saved["stopped"] == month and saved["spend"][month] == pytest.approx(0.00055)
+
+
+def test_a_chat_that_fails_to_read_does_not_stop_the_next_chat(etm, tmp_path, image):
+    busy_day()
+    broken = "-1009999999999"
+    add(HIKING, 1, misc={"aggregate": {"format_version": 2}}, chat=broken)  # ETM refuses to read it
+    bot = FakeBot(image)
+    make_digest(tmp_path, bot, FakeModel(), chats=[int(broken), int(CHAT)]).run_day(DAY)
+
+    assert [thread for _, thread, _ in bot.sent] == [5, 7, None]
+
+
+def no_usage(request):
+    return httpx.Response(
+        200, json={"output": [{"type": "message", "content": [{"type": "output_text", "text": "x"}]}]}
+    )
+
+
+def read_timeout(request):
+    raise httpx.ReadTimeout("no answer", request=request)
+
+
+@pytest.mark.parametrize("gateway", [no_usage, read_timeout])
+def test_calls_without_usage_still_count_toward_the_limit(etm, tmp_path, image, monkeypatch, gateway):
+    monkeypatch.setattr("efb_chat_digest.model.time.sleep", lambda seconds: None)
+    busy_day()
+    requests = []
+    make_digest(
+        tmp_path, FakeBot(image), lambda request: requests.append(request) or gateway(request), monthly_budget_usd=0.001
+    ).run_day(DAY)
+
+    assert len(requests) == 1  # each call's worst case is above half the limit
+    saved = json.loads((tmp_path / "data" / "state.json").read_text())
+    assert saved["stopped"] in saved["spend"] and saved["spend"][saved["stopped"]] > 0.0005

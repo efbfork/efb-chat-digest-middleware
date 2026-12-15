@@ -120,11 +120,14 @@ class Digest:
     def run_day(self, day: datetime.date) -> None:
         if self.state.get("day") != day.isoformat():
             self.state.update(day=day.isoformat(), done=False, sent={})
-        try:
-            for chat in self.config["chats"]:
+        for chat in self.config["chats"]:
+            try:
                 self.digest_chat(str(chat), day)
-        except BudgetExceeded as error:
-            log.warning("%s: no more summaries until next month", error)
+            except BudgetExceeded as error:
+                log.warning("%s: no more summaries until next month", error)
+                break
+            except Exception:  # one chat's bad row must not silence the others
+                log.exception("Chat digest of chat %s for %s failed", chat, day)
         self.state["done"] = True
         self.save()
 

@@ -113,9 +113,9 @@ def _body(row: MsgLog, names: dict[str, str]) -> str:
         )
     body = row.text or ""
     misc = pickle.loads(bytes(row.pickle)) if row.pickle else {}
-    for card in misc.get("attributes") or []:
-        if getattr(card, "url", None):
-            body += f"\n[{getattr(card, 'title', '') or ''}] {card.url}"
+    card = misc.get("attributes")  # one MessageAttribute; only a link card has a URL
+    if getattr(card, "url", None):
+        body += f"\n[{getattr(card, 'title', '') or ''}] {card.url}"
     time = row.time.replace(tzinfo=datetime.timezone.utc).astimezone(BEIJING).strftime("%H:%M")
     return f"{_member_name(row.slave_member_uid, names)}: {time}\n{body}"
 

@@ -132,6 +132,11 @@ class Model:
             content.append({"type": "input_text", "text": "\n".join(text)})
         return content
 
+    def _charge(self, month: str, cost: float) -> None:
+        spend = self.state.setdefault("spend", {})
+        spend[month] = spend.get(month, 0.0) + cost
+        self.save()
+
     def _call(self, instructions: str, content: list[dict], estimate: int, max_out: int) -> str:
         """Check the worst cost of this call against the month's spending before every attempt."""
         month = datetime.datetime.now(BEIJING).strftime("%Y-%m")
@@ -161,8 +166,11 @@ class Model:
                 error: Exception = httpx.HTTPStatusError(
                     f"HTTP {response.status_code}", request=response.request, response=response
                 )
-            except httpx.TransportError as transport_error:
+            except (httpx.ConnectError, httpx.ConnectTimeout) as transport_error:
                 error = transport_error
+            except httpx.TransportError as transport_error:  # sent: the server may have run and billed it
+                error = transport_error
+                self._charge(month, worst)
             if attempt == ATTEMPTS:
                 raise error
             log.warning("Model call failed (%s), retrying", error)
@@ -171,16 +179,19 @@ class Model:
             raise httpx.HTTPStatusError(
                 f"HTTP {response.status_code}: {response.text[:300]}", request=response.request, response=response
             )
-        data = response.json()
-        usage = data["usage"]
-        cached = (usage.get("input_tokens_details") or {}).get("cached_tokens", 0)
-        cost = (
-            (usage["input_tokens"] - cached) * self.prices["input"]
-            + cached * self.prices["cached_input"]
-            + usage["output_tokens"] * self.prices["output"]
-        ) / 1e6
-        spend[month] = spend.get(month, 0.0) + cost
-        self.save()
+        try:
+            data = response.json()
+            usage = data["usage"]
+            cached = (usage.get("input_tokens_details") or {}).get("cached_tokens", 0)
+            cost = (
+                (usage["input_tokens"] - cached) * self.prices["input"]
+                + cached * self.prices["cached_input"]
+                + usage["output_tokens"] * self.prices["output"]
+            ) / 1e6
+        except (ValueError, LookupError, TypeError, AttributeError) as error:
+            self._charge(month, worst)
+            raise ValueError("The model's answer has no usage; counted at its highest cost") from error
+        self._charge(month, cost)
         log.info("Model call: %s tokens in, %s out, %.5f USD", usage["input_tokens"], usage["output_tokens"], cost)
         answer = "".join(
             part.get("text", "")
