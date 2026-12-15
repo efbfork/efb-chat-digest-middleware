@@ -78,6 +78,7 @@ class Model:
         self.name = config["model"]
         self.limit = float(config["monthly_budget_usd"])
         self.prices = config["price_per_million"]
+        self.reasoning_effort = config.get("reasoning_effort")
         self.state, self.save = state, save
         self.client = httpx.Client(
             base_url=config["base_url"],
@@ -149,18 +150,17 @@ class Model:
                 raise BudgetExceeded(
                     f"monthly budget of {self.limit} USD reached ({spend.get(month, 0.0):.4f} USD spent in {month})"
                 )
+            body = {
+                "model": self.name,
+                "instructions": instructions,
+                "input": [{"role": "user", "content": content}],
+                "max_output_tokens": max_out,
+                "store": False,
+            }
+            if self.reasoning_effort:
+                body["reasoning"] = {"effort": self.reasoning_effort}
             try:
-                response = self.client.post(
-                    "responses",
-                    json={
-                        "model": self.name,
-                        "instructions": instructions,
-                        "input": [{"role": "user", "content": content}],
-                        "max_output_tokens": max_out,
-                        "reasoning": {"effort": "none"},
-                        "store": False,
-                    },
-                )
+                response = self.client.post("responses", json=body)
                 if response.status_code != 429 and response.status_code < 500:
                     break
                 error: Exception = httpx.HTTPStatusError(

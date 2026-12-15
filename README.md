@@ -41,6 +41,7 @@ Create `<EFB data dir>/profiles/<profile>/chat.digest/config.yaml` (usually
 api_key: sk-...                 # or leave it out and set CHAT_DIGEST_API_KEY in EFB's environment
 base_url: https://api.openai.com/v1   # any OpenAI-compatible endpoint that serves /responses
 model: gpt-6-luna               # also shown in the header of every summary
+reasoning_effort: none          # sent as reasoning.effort; write `null` to leave it out (see below)
 chats: [-1001234567890]         # Telegram chat ids to summarize; empty = the plugin does nothing
 run_at: "00:30"                 # Beijing time
 monthly_budget_usd: 50
@@ -50,6 +51,13 @@ dry_run: false
 
 Only `api_key` and `chats` are required; the other values above are the defaults. Change `price_per_million`
 whenever you change `model`, otherwise the monthly limit is computed with the wrong prices.
+
+Some OpenAI-compatible gateways reject the `reasoning` field (HTTP 400, for example "reasoning effort is not
+supported by this Codex model"). For those, set `reasoning_effort: null`; the request then has no `reasoning` field.
+
+Some gateways also ignore `max_output_tokens`, so a call can produce more output than the cap. The monthly limit does
+not rely on the cap: every call is priced from the `usage` in the response, and a response without `usage` is counted
+at its highest possible cost.
 
 ## Enable
 

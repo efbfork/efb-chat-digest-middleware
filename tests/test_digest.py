@@ -291,6 +291,17 @@ def test_long_topic_day_is_cut_into_parts_of_at_most_49k_tokens(etm, tmp_path, i
     assert "第 3 部分笔记" in request_text(final) and final["max_output_tokens"] == 1000
 
 
+def test_reasoning_is_sent_by_default_and_left_out_when_null(etm, tmp_path, image):
+    busy_day()
+    default, gateway = FakeModel(), FakeModel()
+    (tmp_path / "gateway").mkdir()
+    make_digest(tmp_path, FakeBot(image), default).run_day(DAY)
+    make_digest(tmp_path / "gateway", FakeBot(image), gateway, reasoning_effort=None).run_day(DAY)
+
+    assert {request["reasoning"]["effort"] for request in default.requests} == {"none"}
+    assert gateway.requests and all("reasoning" not in request for request in gateway.requests)
+
+
 def test_budget_stops_calls_before_they_could_pass_the_limit(etm, tmp_path, image):
     busy_day()
     bot, model = FakeBot(image), FakeModel(input_tokens=5000)  # each call costs 0.00055 USD

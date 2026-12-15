@@ -32,6 +32,7 @@ DEFAULTS = {
     "api_key": None,
     "base_url": "https://api.openai.com/v1",
     "model": "gpt-6-luna",
+    "reasoning_effort": "none",
     "chats": [],
     "run_at": "00:30",
     "monthly_budget_usd": 50,
