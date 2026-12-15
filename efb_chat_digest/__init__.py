@@ -1,11 +1,13 @@
 """EFB middleware that posts a daily summary of bridged group chat in each Telegram Topic and in General.
 
 It runs inside the EFB process next to EFB Telegram Master (ETM), reads the messages ETM logged, asks a model
-through the Responses API, and posts through ETM's bots. See docs/DESIGN.md for the reasons behind each rule.
+through the Responses API, and posts through ETM's bots. An admin switches it on or off per Topic or per group with
+``/digest on|off``. See docs/DESIGN.md for the reasons behind each rule.
 """
 
 from __future__ import annotations
 
+import asyncio
 import datetime
 import html
 import json
@@ -20,6 +22,7 @@ from ehforwarderbot import Message, coordinator, utils
 from ehforwarderbot.middleware import Middleware
 from ehforwarderbot.types import InstanceID, ModuleID
 from ruamel.yaml import YAML
+from telegram.ext import ApplicationHandlerStop, CommandHandler, filters
 
 from .history import add_history
 from .model import BudgetExceeded, Model
@@ -35,7 +38,6 @@ DEFAULTS = {
     "base_url": "https://api.openai.com/v1",
     "model": "gpt-6-luna",
     "reasoning_effort": "none",
-    "chats": [],
     "run_at": "00:30",
     "monthly_budget_usd": 50,
     "price_per_million": {"input": 0.10, "cached_input": 0.01, "output": 0.50},
@@ -44,6 +46,8 @@ DEFAULTS = {
 }
 MIN_ROWS = 10
 START_DELAY = 60
+COMMAND_GROUP = -3  # below ETM's observers (-2, -1) and its forwarding handlers (0): PTB runs one handler per group
+USAGE = "用法：/digest on 或 /digest off。在 Topic 里只开关这个 Topic，在 General 里开关整个群。"
 MESSAGE_LIMIT = 4096
 LINK_RE = re.compile(r"\[([^\[\]\n]+)\]\(([mt]\d+)\)")
 BARE_KEY_RE = re.compile(r"(?<![A-Za-z0-9_])(m\d+)(?![A-Za-z0-9_])")
@@ -74,6 +78,10 @@ def _linked(text: str, links: dict[str, str | None]) -> str:
     return "".join(out)
 
 
+def yesterday() -> datetime.date:
+    return datetime.datetime.now(BEIJING).date() - datetime.timedelta(days=1)
+
+
 def render(model: str, answer: str, links: dict[str, str | None], footer: str = "") -> str:
     """The header line and the answer in an expandable quote, cut after the last whole line that fits."""
     header = f"下面由 {model} 概括群聊信息\n"
@@ -99,18 +107,96 @@ class Digest:
         self.data_dir = Path(data_dir)
         self.state_path = self.data_dir / "state.json"
         self.state: dict = json.loads(self.state_path.read_text()) if self.state_path.exists() else {}
+        self.state.setdefault("switches", {})  # chat -> {"group": on, "topics": {thread: on where it differs}}
         self.model = Model(self.config, self.state, self.save, transport)
         self._bot_manager = bot_manager
         self.stopped = threading.Event()
+        # A command changes only "switches", a run the rest; json.dumps of plain dicts runs in C under the GIL, so
+        # a save never sees a change halfway.
+        self.lock = threading.RLock()  # one writer of state.json at a time
+        self.running = threading.Lock()  # one run at a time: the daily one or one started by "on"
 
     @property
     def bot_manager(self):
         return self._bot_manager or coordinator.master.bot_manager
 
     def save(self) -> None:
-        temp = self.state_path.with_suffix(".tmp")
-        temp.write_text(json.dumps(self.state, ensure_ascii=False))
-        os.replace(temp, self.state_path)
+        with self.lock:
+            temp = self.state_path.with_suffix(".tmp")
+            temp.write_text(json.dumps(self.state, ensure_ascii=False))
+            os.replace(temp, self.state_path)
+
+    def is_on(self, chat: str, thread: str | None) -> bool:
+        """General's own rows (thread None) follow the group switch."""
+        switch = self.state["switches"].get(chat, {})
+        return switch.get("topics", {}).get(thread, switch.get("group", False))
+
+    def switch(self, chat: str, thread: str | None, on: bool) -> None:
+        """In General: the whole group, dropping per-Topic choices. In a Topic: that Topic, kept only where it
+        differs from the group."""
+        with self.lock:
+            switches = self.state["switches"]
+            if thread is None:
+                switches.pop(chat, None)
+                if on:
+                    switches[chat] = {"group": True, "topics": {}}
+            else:
+                entry = switches.setdefault(chat, {"group": False, "topics": {}})
+                if on == entry["group"]:
+                    entry["topics"].pop(thread, None)
+                else:
+                    entry["topics"][thread] = on
+                if not entry["group"] and not entry["topics"]:
+                    del switches[chat]
+            self.save()
+
+    def add_command(self) -> None:
+        bot_manager = self.bot_manager
+        handler = CommandHandler("digest", self.command, filters=filters.User(user_id=bot_manager.admins))
+        bot_manager.dispatcher.add_handler(handler, group=COMMAND_GROUP)
+
+    async def command(self, update, context) -> None:
+        """Always stops the update here, even on an error: otherwise ETM forwards the command to the bridged chat."""
+        try:
+            await asyncio.to_thread(self.on_command, update.effective_message, context.args)
+        except Exception:
+            log.exception("Chat digest command failed")
+        raise ApplicationHandlerStop
+
+    def on_command(self, message, args: list[str]) -> None:
+        chat = str(message.chat.id)
+        thread = str(message.message_thread_id) if message.is_topic_message else None
+        text, run, day = USAGE, False, yesterday()
+        if message.chat.type != "private" and args in (["on"], ["off"]):
+            on = args == ["on"]
+            self.switch(chat, thread, on)
+            note, run = self.plan(chat, thread, day) if on else ("。", False)
+            text = f"已{'开启' if on else '关闭'}{'这个 Topic ' if thread else '整个群'}的每日总结{note}"
+        self.bot_manager.send_message(int(chat), text, message_thread_id=int(thread) if thread else None)
+        if run:
+            threading.Thread(target=self.run_day, args=(day, chat, thread), name="chat digest now", daemon=True).start()
+
+    def plan(self, chat: str, thread: str | None, day: datetime.date) -> tuple[str, bool]:
+        """What the reply says about ``day`` after "on", and whether to summarize it now."""
+        if not self.config["api_key"]:
+            return "，但插件没有配置 api_key，不会生成总结。", False
+        sent = self.state["sent"] if self.state.get("day") == day.isoformat() else {}
+        due = [
+            topic.thread or "general"
+            for topic in read_day(chat, day)
+            if len(topic.rows) > MIN_ROWS and self.is_on(chat, topic.thread) and thread in (None, topic.thread)
+        ]
+        text = f"（每天 {self.config['run_at']} 总结前一天）。"
+        if not due:
+            where = "这里的群聊消息" if thread else "每个 Topic 的群聊消息都"
+            return text + f"{day} {where}不超过 {MIN_ROWS} 条（私聊不总结），所以没有总结。", False
+        if all(f"{chat}/{key}" in sent for key in due):
+            return text + f"{day} 的总结已经发过了。", False
+        overview = "，再发全群概览" if not thread and len(due) > 1 else ""
+        return (
+            text + f"现在开始总结 {day} 超过 {MIN_ROWS} 条消息的 {len(due)} 个 Topic{overview}（已发过的不再发）。",
+            True,
+        )
 
     def loop(self) -> None:
         """Run yesterday at ``run_at`` Beijing time; on start, run it at once if that time has passed."""
@@ -131,25 +217,31 @@ class Digest:
             if self.stopped.wait((following - now).total_seconds()):
                 return
 
-    def run_day(self, day: datetime.date) -> None:
-        if self.state.get("day") != day.isoformat():
-            self.state.update(day=day.isoformat(), done=False, sent={})
-        for chat in self.config["chats"]:
-            try:
-                self.digest_chat(str(chat), day)
-            except BudgetExceeded as error:
-                log.warning("%s: no more summaries until next month", error)
-                break
-            except Exception:  # one chat's bad row must not silence the others
-                log.exception("Chat digest of chat %s for %s failed", chat, day)
-        self.state["done"] = True
-        self.save()
+    def run_day(self, day: datetime.date, chat: str | None = None, thread: str | None = None) -> None:
+        """Every switched-on chat, or after "on" only ``chat`` (only Topic ``thread`` if given). Only the full run
+        marks the day done, so an "on" before ``run_at`` does not keep the daily run from the other chats."""
+        with self.running:
+            if chat and (self.state.get("day") or "") > day.isoformat():
+                return  # an "on" run that waited past midnight: the next day's progress must stay
+            if self.state.get("day") != day.isoformat():
+                self.state.update(day=day.isoformat(), done=False, sent={})
+            for each in [chat] if chat else list(self.state["switches"]):
+                try:
+                    self.digest_chat(each, day, thread)
+                except BudgetExceeded as error:
+                    log.warning("%s: no more summaries until next month", error)
+                    break
+                except Exception:  # one chat's bad row must not silence the others
+                    log.exception("Chat digest of chat %s for %s failed", each, day)
+            if not chat:
+                self.state["done"] = True
+            self.save()
 
-    def digest_chat(self, chat: str, day: datetime.date) -> None:
+    def digest_chat(self, chat: str, day: datetime.date, thread: str | None = None) -> None:
         sent, dry = self.state["sent"], self.config["dry_run"]
         entries = []
         for topic in read_day(chat, day):
-            if len(topic.rows) <= MIN_ROWS:
+            if len(topic.rows) <= MIN_ROWS or not self.is_on(chat, topic.thread) or thread not in (None, topic.thread):
                 continue
             key = f"{chat}/{topic.thread or 'general'}"
             entry = sent.get(key) or self._digest_topic(chat, topic, day)
@@ -159,7 +251,8 @@ class Digest:
             entries.append(entry)
         done = [entry for entry in entries if entry["ok"]]
         key = f"{chat}/overview"
-        if len(done) < 2 or key in sent:
+        group = self.state["switches"].get(chat, {}).get("group")
+        if thread or not group or len(done) < 2 or key in sent:  # the overview belongs to the group switch only
             return
         links = {
             f"t{number}": message_link(f"{chat}.{entry['id']}", entry["thread"]) if entry["id"] else None
@@ -237,7 +330,7 @@ class Digest:
 
 
 class ChatDigestMiddleware(Middleware):
-    """Passes every message through unchanged; only starts the daily summary thread."""
+    """Passes every message through unchanged; only adds the /digest command and starts the daily thread."""
 
     middleware_id = ModuleID("chat.digest")
     middleware_name = "Chat Digest"
@@ -255,13 +348,11 @@ class ChatDigestMiddleware(Middleware):
             except OSError as error:
                 log.warning("Chat digest: web page not started on port %s: %s", web_port, error)
         config["api_key"] = config.get("api_key") or os.environ.get("CHAT_DIGEST_API_KEY")
+        self.digest = Digest(config, data_dir)
+        self.digest.add_command()  # also without a key, so the command never reaches the bridged chat
         if not config["api_key"]:
             log.error("Chat digest: no api_key in %s and no CHAT_DIGEST_API_KEY; staying idle", path)
             return
-        if not config.get("chats"):
-            log.info("Chat digest: no chats configured; staying idle")
-            return
-        self.digest = Digest(config, data_dir)
         threading.Thread(target=self.digest.loop, name="chat digest", daemon=True).start()
 
     def process_message(self, message: Message) -> Message | None:

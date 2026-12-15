@@ -15,6 +15,7 @@ happened, and to jump to the original messages when a point interests them. Ever
 - One short summary per Topic, posted in that Topic, so each conversation gets its own digest where it happened.
 - One summary per Telegram group, posted in General, that names each Topic's main points and links to that
   Topic's summary.
+- Only where the user asked for it: nothing is posted until an admin switches a Topic or a group on in the chat.
 - Every point links back to the messages it is based on.
 - It costs under 50 USD a month in the worst case, not the typical case.
 - It never posts the same day twice and never posts a link the plugin did not take from the chat itself.
@@ -30,8 +31,9 @@ Rows hold the last edited state of each message, so the summary reads final text
 
 **Day.** One Beijing calendar day: `msglog.time` is naive UTC, so day D is `[D-1 16:00, D 16:00)` UTC.
 
-**Which Telegram chats.** Only chats listed in `chats` (section 8). An empty list means the plugin does nothing.
-Why: posting into a group is visible to everyone in it; each group is switched on deliberately.
+**Which Telegram chats and Topics.** Only those switched on with `/digest on` (section 3); by default nothing.
+Why: posting into a group is visible to everyone in it, so each Topic or group is switched on deliberately, by the
+user, where it happens. General's own rows (no thread) follow the group's switch.
 
 **Which messages in those chats.** Rows in both directions: messages from the bridged chat and messages people send
 from Telegram into it (`sent_to` is the QQ/WeChat channel, not ETM). A summary missing one side of a conversation is
@@ -70,7 +72,36 @@ with the bot, and the thread can use ETM's database and bots directly. The middl
 unchanged; it only needs to be loaded.
 
 On start, if yesterday is not marked done and `run_at` has passed, it runs at once. That is the whole catch-up:
-only yesterday, never older days.
+only yesterday, never older days. The daily run covers every chat that has something switched on.
+
+**Switching on and off.** `/digest on` or `/digest off`, typed by one of ETM's `admins`:
+
+| typed in | `on` | `off` |
+|---|---|---|
+| a Topic | this Topic | this Topic is left out, even if the group is on |
+| General, or a group without Topics | every Topic of the group, new ones too, General's own rows, the overview | the whole group, and its per-Topic choices are forgotten |
+
+A message counts as in a Topic when `message.is_topic_message` is true, the rule ETM uses to store a thread. The
+group overview is posted only for a group switched on in General: a single Topic switched on has no group to sum up.
+The switches are stored in `state.json` as, per chat, the group switch plus the Topics that differ from it. They
+replace the earlier `chats` config list, which is ignored.
+
+The command handler sits on ETM's PTB `Application` in its own group `-3` and always ends with
+`ApplicationHandlerStop`, also on an error. Why: PTB runs one handler per group, ETM's observers match every update
+in groups -2 and -1, and ETM's group 0 forwards every text (commands included) to the bridged chat; a handler in
+group 0 or a missing stop would send "/digest on" to the QQ group. The stop skips ETM's observers for this one
+message. The handler filters on ETM's `admins`, so another user's command is not handled and goes on to ETM, which
+drops messages from non-admins. It is added even without an `api_key`, so the command is still answered and never
+forwarded. The work runs in a thread (`asyncio.to_thread`, like ETM's own callbacks) and replies in the same Topic.
+
+`on` also summarizes yesterday for what it switched on, in a background thread, so Telegram updates are not held up.
+The reply comes first and says what will happen: how many Topics have more than 10 rows, whether an overview follows,
+or why nothing does (10 rows or fewer; a Topic bound to a private chat, whose rows are never read; no `api_key`; all
+already posted). That run and the daily run take one lock, so they never interleave; both reuse the day's posted
+message ids (section 9), so a repeat `on` or the daily run posts nothing twice. The `on` run does not mark the day
+done: typed before `run_at`, the daily run still covers everything else that is on. An `on` run that waited past
+midnight for the lock does nothing, so it cannot reset the next day's progress. The command changes only the
+switches; saving `state.json` takes a second lock so two threads never write it at once.
 
 ## 4. Reading a long day: calls of about 50k tokens
 
@@ -187,8 +218,9 @@ The same shape as the reference bot: a header line, then the whole summary folde
 ## 9. Failures and re-runs
 
 **State file.** `state.json` in the middleware's data directory records, per day, the message id of each summary
-posted (per Telegram chat and Topic) and whether the day is done, plus the spend per month. It is rewritten
-(write to a temp file, then rename) right after each send and each model call. ETM's tables are never written.
+posted (per Telegram chat and Topic) and whether the day is done, plus the spend per month and the switches. It is
+rewritten (write to a temp file, then rename) right after each send, each model call and each switch. ETM's tables
+are never written.
 
 - **Restart mid-day:** the day resumes; Topics with a recorded message id are skipped, so nothing is posted twice.
   A crash between Telegram accepting a message and the state write could repeat one summary; that window is one
@@ -221,11 +253,11 @@ A request whose `Host` header is not `127.0.0.1` or `localhost` gets 403, which 
 browser from reading it after pointing its own name at 127.0.0.1. Only GET is served (others get 405), the page runs
 no action that spends money or posts, and the response carries a CSP that forbids scripts. Each request reads
 `history.jsonl` and `state.json` anew, so there is no state shared with the digest thread. All text is escaped except
-the stored message HTML. Pages: `/` (status line from `state.json`, search box, days newest first with counts) and
-`/day/<date>` (per chat: overview first, then Topics; dry-run badge; link to the Telegram message). `?q=` filters by
-substring on Topic name and message text.
+the stored message HTML. Pages: `/` (status line from `state.json` including what is switched on, search box, days
+newest first with counts) and `/day/<date>` (per chat: overview first, then Topics; dry-run badge; link to the
+Telegram message). `?q=` filters by substring on Topic name and message text.
 
-The server is started in the middleware's `__init__` before the `api_key` and `chats` checks, so the history stays
+The server is started in the middleware's `__init__` before the `api_key` check, so the history stays
 readable while the plugin is idle. Cost: a plugin that is installed but not configured still opens the port. If the
 port is taken the error is logged and ignored; the digest never depends on the page. No login: anyone who can reach
 a local port of the machine can read the summaries (on a remote host the user tunnels with `ssh -L`).
@@ -242,7 +274,6 @@ api_key: sk-...                 # required; without it the plugin logs an error 
 base_url: https://api.openai.com/v1
 model: gpt-6-luna               # also shown in the header line
 reasoning_effort: none          # sent as reasoning.effort; null leaves the field out for gateways that reject it
-chats: []                       # Telegram chat ids to summarize; empty = off
 run_at: "00:30"                 # Beijing time
 monthly_budget_usd: 50
 price_per_million: {input: 0.10, cached_input: 0.01, output: 0.50}   # must match model
@@ -260,8 +291,8 @@ SDK is added. Text and images go in one `input` list, each image right after its
 
 ## 12. Size, and what was left out
 
-Target: about **500 lines of plugin code** at most, cutting features rather than going over. The history page
-was added after that target was set and takes it to about 590.
+Target: about **500 lines of plugin code** at most, cutting features rather than going over. The history page and
+the `/digest` command were added after that target was set.
 
 | part | lines (estimate) |
 |---|---:|
@@ -272,7 +303,8 @@ was added after that target was set and takes it to about 590.
 | rendering, sending, group overview | 80 |
 | history file and its reader | 30 |
 | web page | 100 |
-| **plugin code** | **≈ 590** |
+| `/digest` command, switches, run after `on` | 90 |
+| **plugin code** (about 770 non-blank lines with docstrings) | **≈ 680** |
 | tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge) | ≈ 460 |
 | README (install, enable, dry run, web page) | ≈ 120 |
 
@@ -281,7 +313,7 @@ Proposed, not built:
 - a frame from GIFs and animated stickers instead of a placeholder;
 - skipping near-identical images (same meme re-encoded), beyond identical files;
 - a text-only mode before the budget stop;
-- bot commands (summarize now, re-run a date), backfilling older days;
+- more bot commands (summarize a chosen date, re-run), a command menu, backfilling older days;
 - reply and forward context in the input;
 - memory across days;
 - OpenAI Batch or Flex (half price, but answers can take hours);

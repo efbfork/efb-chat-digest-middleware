@@ -77,6 +77,12 @@ class Page(BaseHTTPRequestHandler):
         line += f"; last day {state.get('day')} ({'done' if state.get('done') else 'not finished'})"
         if state.get("stopped"):
             line += f"; stopped for {state['stopped']} (budget)"
+        on = []
+        for chat, switch in state.get("switches", {}).items():  # Topics listed are the exceptions to the group switch
+            topics = ", ".join(switch["topics"])
+            group = "whole group" + (f" except Topic {topics}" if topics else "")
+            on.append(f"chat {chat}: {group if switch['group'] else 'Topic ' + topics}")
+        line += f"; on: {'; '.join(on) or 'nothing (/digest on switches it on)'}"
         return line + ("; dry run" if self.config["dry_run"] else "")
 
     def index(self, records: list[dict], query: str) -> str:

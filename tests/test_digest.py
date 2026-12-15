@@ -1,5 +1,6 @@
 """The plugin against ETM's own models on SQLite, with the model and Telegram faked at their edges."""
 
+import asyncio
 import base64
 import datetime
 import http.client
@@ -15,10 +16,14 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from efb_telegram_master.bot_manager import TelegramBotManager
 from efb_telegram_master.db import MsgLog, SlaveChatInfo, TopicAssoc, database
 from ehforwarderbot.message import LinkAttribute
 from peewee import SqliteDatabase
 from PIL import Image
+from telegram import Update
+from telegram.ext import Application, MessageHandler, TypeHandler, filters
+from telegram.request import HTTPXRequest
 
 import efb_chat_digest
 from efb_chat_digest import ChatDigestMiddleware, Digest
@@ -34,6 +39,7 @@ GAMES = "qq.cqhttp 1002"  # rows carry thread id 7
 ALICE = "qq.cqhttp 2001"  # a private chat bound to Topic 9
 ANSWER = "本日群聊总结如下：\n1. 周末去爬山 [引用1](m1) [编造](m999)"
 OVERVIEW = "本日群聊总结如下：\n1. [爬山群](t1) 周末爬山\n2. [桌游群](t2) 约桌游"
+ADMIN, STRANGER = 111, 222
 
 
 class Crash(BaseException):
@@ -178,14 +184,15 @@ def busy_day():
         add(ALICE, minute, "私聊内容")
 
 
-def make_digest(tmp_path, bot, model, **config):
+def make_digest(tmp_path, bot, model, chats=(CHAT,), **config):
+    """A digest on the data dir in ``tmp_path``; each of ``chats`` is switched on as a whole group."""
     (tmp_path / "data").mkdir(exist_ok=True)
-    return Digest(
-        {"api_key": "test", "chats": [int(CHAT)], **config},
-        tmp_path / "data",
-        bot_manager=bot,
-        transport=httpx.MockTransport(model),
+    digest = Digest(
+        {"api_key": "test", **config}, tmp_path / "data", bot_manager=bot, transport=httpx.MockTransport(model)
     )
+    for chat in chats:
+        digest.switch(chat, None, True)
+    return digest
 
 
 def request_text(request):
@@ -338,7 +345,7 @@ def test_a_chat_that_fails_to_read_does_not_stop_the_next_chat(etm, tmp_path, im
     broken = "-1009999999999"
     add(HIKING, 1, misc={"aggregate": {"format_version": 2}}, chat=broken)  # ETM refuses to read it
     bot = FakeBot(image)
-    make_digest(tmp_path, bot, FakeModel(), chats=[int(broken), int(CHAT)]).run_day(DAY)
+    make_digest(tmp_path, bot, FakeModel(), chats=[broken, CHAT]).run_day(DAY)
 
     assert [thread for _, thread, _ in bot.sent] == [5, 7, None]
 
@@ -430,6 +437,7 @@ def test_page_shows_real_and_dry_run_summaries_escaped_on_loopback_only(pages):
     assert pages[0] == "127.0.0.1"
     status, index = fetch(pages, "/")
     assert status == 200 and "2026-12-14" in index and "6 summaries" in index and "USD spent" in index
+    assert f"on: chat {CHAT}: whole group" in index
     status, day = fetch(pages, "/day/2026-12-14")
     assert status == 200 and day.count("dry run</span>") == 3
     assert "https://t.me/c/1234567890/5/901" in day  # the posted summary links to its Telegram message
@@ -447,12 +455,150 @@ def test_page_refuses_other_hosts_and_writes_and_can_search(pages):
     assert "nothing yet" in fetch(pages, "/?q=no-such-text")[1]
 
 
+def telegram():
+    """A real PTB Application whose Bot API (only getMe, at start) is faked at the HTTP edge."""
+    me = {"ok": True, "result": {"id": 1, "is_bot": True, "first_name": "Bot", "username": "digest_bot"}}
+    request = HTTPXRequest(httpx_kwargs={"transport": httpx.MockTransport(lambda _: httpx.Response(200, json=me))})
+    return Application.builder().token("1:test").request(request).build()
+
+
+def say(app, text, thread=None, user=ADMIN):
+    """One message typed in General or Topic ``thread`` of CHAT, through all of the Application's handlers."""
+    message = {"message_id": 1, "date": 0, "text": text, "chat": {"id": int(CHAT), "type": "supergroup"}}
+    message["from"] = {"id": user, "is_bot": False, "first_name": "U"}
+    if text.startswith("/"):
+        message["entities"] = [{"type": "bot_command", "offset": 0, "length": len(text.split()[0])}]
+    if thread:
+        message.update(message_thread_id=int(thread), is_topic_message=True)
+
+    async def process():
+        async with app:
+            await app.process_update(Update.de_json({"update_id": 1, "message": message}, app.bot))
+
+    asyncio.run(process())
+    for worker in threading.enumerate():
+        if worker.name == "chat digest now":
+            worker.join()
+
+
+def with_command(digest, bot):
+    bot.dispatcher, bot.admins = telegram(), [ADMIN]
+    digest.add_command()
+    return bot.dispatcher
+
+
+def posts(bot):
+    return [(thread, text.startswith("下面由")) for _, thread, text in bot.sent]
+
+
+def rerun(tmp_path, image, model):
+    """A new Digest on the same data dir that runs the day again, as after deleting ``day`` from state.json."""
+    state = tmp_path / "data" / "state.json"
+    state.write_text(json.dumps({**json.loads(state.read_text()), "day": None}))
+    bot = FakeBot(image)
+    digest = make_digest(tmp_path, bot, model, chats=())
+    digest.run_day(DAY)
+    return digest, bot
+
+
+def test_nothing_is_read_or_posted_until_switched_on(etm, tmp_path, image):
+    busy_day()
+    bot, model = FakeBot(image), FakeModel()
+    make_digest(tmp_path, bot, model, chats=()).run_day(DAY)
+
+    assert bot.sent == [] and model.requests == []
+
+
+def test_on_in_a_topic_posts_only_its_yesterday_once_and_off_stops_it(etm, tmp_path, image, monkeypatch):
+    monkeypatch.setattr(efb_chat_digest, "yesterday", lambda: DAY)
+    busy_day()
+    bot, model = FakeBot(image), FakeModel()
+    digest = make_digest(tmp_path, bot, model, chats=())
+    app = with_command(digest, bot)
+    say(app, "/digest on", thread="7")
+    say(app, "/digest on", thread="7")  # a repeat
+    assert digest.state["done"] is False  # the daily run still covers whatever else is switched on
+    digest.run_day(DAY)  # the daily run
+
+    assert posts(bot) == [(7, False), (7, True), (7, False)] and len(model.requests) == 1
+    assert "现在开始总结 2026-12-14 超过 10 条消息的 1 个 Topic" in bot.sent[0][2]
+    assert "2026-12-14 的总结已经发过了" in bot.sent[2][2]
+    say(app, "/digest on", thread="9")  # a DM Topic: its rows are never read
+    assert "这里的群聊消息不超过 10 条（私聊不总结）" in bot.sent[3][2] and len(bot.sent) == 4
+
+    say(app, "/digest off", thread="9")
+    say(app, "/digest off", thread="7")
+    assert bot.sent[-1][2] == "已关闭这个 Topic 的每日总结。" and digest.state["switches"] == {}
+    assert rerun(tmp_path, image, model)[1].sent == []
+
+
+def test_on_in_general_posts_every_topic_and_the_overview_and_survives_a_restart(etm, tmp_path, image, monkeypatch):
+    monkeypatch.setattr(efb_chat_digest, "yesterday", lambda: DAY)
+    busy_day()
+    bot, model = FakeBot(image), FakeModel()
+    digest = make_digest(tmp_path, bot, model, chats=())
+    app = with_command(digest, bot)
+    say(app, "/digest on")
+    say(app, "/digest off", thread="5")
+
+    assert posts(bot) == [(None, False), (5, True), (7, True), (None, True), (5, False)]
+    assert "超过 10 条消息的 2 个 Topic，再发全群概览" in bot.sent[0][2]
+    quiet = DAY - datetime.timedelta(days=1)
+    assert "2026-12-13 每个 Topic 的群聊消息都不超过 10 条（私聊不总结）" in digest.plan(CHAT, None, quiet)[0]
+    digest, again = rerun(tmp_path, image, FakeModel())  # restarted EFB: Topic 5 stays off, so no overview either
+    assert digest.state["switches"] == {CHAT: {"group": True, "topics": {"5": False}}}
+    assert posts(again) == [(7, True)]
+
+    say(with_command(digest, again), "/digest off")
+    assert digest.state["switches"] == {} and rerun(tmp_path, image, FakeModel())[1].sent == []
+
+
+def etm_bot_manager(tmp_path, monkeypatch, seen):
+    """ETM's own group-0 filter that drops non-admin messages, its observers in groups -2 and -1, and a stand-in
+    for its group-0 handler that forwards every text to the bridged chat; no api_key, no web page."""
+    app = telegram()
+    manager = SimpleNamespace(dispatcher=app, admins=[ADMIN], channel=SimpleNamespace())
+    manager.as_async_callback = lambda callback: TelegramBotManager.as_async_callback(manager, callback)
+    manager.channel.update_locale = lambda update, context: seen.append("locale")
+    manager.send_message = lambda chat, text, **kwargs: seen.append(text)
+    TelegramBotManager._add_base_dispatchers(manager)
+    app.add_handler(TypeHandler(Update, manager.as_async_callback(lambda u, c: seen.append("boundary"))), group=-2)
+    forward = manager.as_async_callback(lambda update, context: seen.append(f"forwarded {update.message.text}"))
+    app.add_handler(MessageHandler(filters.TEXT, forward))
+    monkeypatch.setattr(efb_chat_digest.coordinator, "master", SimpleNamespace(bot_manager=manager), raising=False)
+    monkeypatch.setattr(efb_chat_digest.utils, "get_config_path", lambda _: tmp_path / "no-config.yaml")
+    monkeypatch.setattr(efb_chat_digest.utils, "get_data_path", lambda _: tmp_path)
+    monkeypatch.delenv("CHAT_DIGEST_API_KEY", raising=False)
+    monkeypatch.setitem(efb_chat_digest.DEFAULTS, "web_port", None)
+    return app
+
+
+def test_the_command_never_reaches_etms_forwarding_and_answers_without_a_key(tmp_path, monkeypatch):
+    seen = []
+    app = etm_bot_manager(tmp_path, monkeypatch, seen)
+    plugin = ChatDigestMiddleware()
+    say(app, "/digest on", thread="5")
+    say(app, "/digest on", thread="5", user=STRANGER)  # dropped by ETM's filter; not a switch
+    say(app, "/digest", thread="5")
+    say(app, "hello")
+
+    assert seen == [
+        "已开启这个 Topic 的每日总结，但插件没有配置 api_key，不会生成总结。",
+        "boundary",
+        "locale",
+        efb_chat_digest.USAGE,
+        "boundary",
+        "locale",
+        "forwarded hello",
+    ]
+    assert plugin.digest.state["switches"] == {CHAT: {"group": False, "topics": {"5": True}}}
+
+
 def test_an_idle_plugin_serves_its_history_and_a_taken_port_does_not_stop_it(tmp_path, monkeypatch):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-    monkeypatch.setattr(efb_chat_digest.utils, "get_config_path", lambda _: tmp_path / "no-config.yaml")
-    monkeypatch.setattr(efb_chat_digest.utils, "get_data_path", lambda _: tmp_path)
+    etm_bot_manager(tmp_path, monkeypatch, [])
     monkeypatch.setitem(efb_chat_digest.DEFAULTS, "web_port", port)
 
     ChatDigestMiddleware()  # no api_key: idle, but the page is up
