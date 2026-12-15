@@ -13,6 +13,7 @@ original messages. In General it posts an overview of the whole group that links
 - Stops calling the model for the rest of the month before a call could take the month's spending past
   `monthly_budget_usd`.
 - Remembers what it posted in `state.json`, so a restart never posts the same summary twice.
+- Keeps every summary it produced in `history.jsonl` and shows them on a local web page.
 
 The reasons behind each rule are in [docs/DESIGN.md](docs/DESIGN.md).
 
@@ -47,6 +48,7 @@ run_at: "00:30"                 # Beijing time
 monthly_budget_usd: 50
 price_per_million: {input: 0.10, cached_input: 0.01, output: 0.50}   # must match the model
 dry_run: false
+web_port: 8765                  # the history page on 127.0.0.1 (see below); `null` turns it off
 ```
 
 Only `api_key` and `chats` are required; the other values above are the defaults. Change `price_per_million`
@@ -71,18 +73,34 @@ middlewares:
 The first summary is posted at the next `run_at`. If EFB starts after `run_at` and yesterday has not been
 summarized yet, it starts a minute after EFB does.
 
-To check the output before anything is posted, set `dry_run: true` first: the messages are written to
-`<profile>/chat.digest/dry-run/<date>.html` instead of being sent. A dry run still costs model calls and counts
-them against the monthly limit.
+To check the output before anything is posted, set `dry_run: true` first: the messages are only written to
+`history.jsonl` (marked as a dry run on the web page) instead of being sent. A dry run still costs model calls and
+counts them against the monthly limit.
 
 ## Disable
 
 Remove `chat.digest` from `middlewares` and restart EFB. Setting `chats: []` also stops it.
 
+## Web page
+
+While EFB runs, `http://127.0.0.1:8765/` lists the days that have summaries, newest first. A day shows each chat's
+overview and Topic summaries as they were posted, with a link to the Telegram message, and a "dry run" badge on
+messages that were never sent. The top line shows this month's spending against `monthly_budget_usd`, the last day
+worked on and whether it is done. `?q=text` (the search box) keeps only the summaries that contain the text.
+
+- It is read-only, has no login, and listens on 127.0.0.1 only; there is no option to listen elsewhere. Requests whose
+  `Host` is not `127.0.0.1` or `localhost` are refused. Anyone who can open a local port on the machine can read the
+  summaries. On a remote host, reach it with `ssh -L 8765:127.0.0.1:8765 <host>`.
+- It starts with EFB even when the plugin has no `api_key` or `chats`. If the port is taken, a warning is logged and
+  the plugin runs without the page. Set `web_port: null` to turn it off.
+- It shows only what the plugin has produced since `history.jsonl` exists; earlier days are empty. If a day is run
+  again, the page shows the latest result for each Topic.
+
 ## Files and re-runs
 
 `<profile>/chat.digest/state.json` holds the day being worked on, the message id of each summary posted that day,
-and the spending per month. To post yesterday's summaries again, stop EFB, delete the `day` key from `state.json`,
+and the spending per month. `history.jsonl` next to it gets one line per message the plugin produced (day, chat,
+Topic, the message as sent, its Telegram message id, dry run or not); it is only appended to. To post yesterday's summaries again, stop EFB, delete the `day` key from `state.json`,
 and start EFB. Older days cannot be re-run.
 
 When the monthly limit is reached, `state.json` gets `"stopped": "<month>"` and a warning is logged; summaries

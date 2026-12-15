@@ -201,7 +201,39 @@ posted (per Telegram chat and Topic) and whether the day is done, plus the spend
 - **Re-running a day:** delete that day from `state.json` and restart EFB; this works only for yesterday. Older
   days are not re-run.
 
-## 10. Configuration
+## 10. History and the web page
+
+**History.** `Digest._post` appends one JSON line to `<data dir>/history.jsonl` for every message it produces, real
+or dry run, Topic summary or overview: day, chat, Topic id and name, the rendered HTML, the posted message id (null
+for a dry run or a failed send), `dry_run`, the time. It is a separate file from `state.json`: the state is the plugin's
+memory of what is done and is overwritten each day, the history is what the user reads and only grows (about 13
+messages of under 4 KB per busy chat-day, a few MB a year, so no retention or database). The rendered HTML is stored
+rather than the model's answer so the page shows exactly what Telegram got; `render` escapes everything but the links
+it builds, which is why the page may embed it unescaped. Failed Topics produce no message and no record. A
+history write that fails is logged and ignored: it must not make the plugin post the same summary again after a restart.
+`read_history` returns the latest record per (day, chat, Topic or overview, dry run), so a re-run shows its newest
+result and a dry run never hides a real post; a line cut by a crash is skipped. The old `dry-run/<date>.html` file
+is gone: the history holds the same text, structured.
+
+**Web page** (`web.py`). Python's `ThreadingHTTPServer` in a daemon thread, so no dependency. It is bound to
+127.0.0.1 in code; the host is not configurable, so no setting can expose the history of private groups to a network.
+A request whose `Host` header is not `127.0.0.1` or `localhost` gets 403, which stops a web page open in the user's
+browser from reading it after pointing its own name at 127.0.0.1. Only GET is served (others get 405), the page runs
+no action that spends money or posts, and the response carries a CSP that forbids scripts. Each request reads
+`history.jsonl` and `state.json` anew, so there is no state shared with the digest thread. All text is escaped except
+the stored message HTML. Pages: `/` (status line from `state.json`, search box, days newest first with counts) and
+`/day/<date>` (per chat: overview first, then Topics; dry-run badge; link to the Telegram message). `?q=` filters by
+substring on Topic name and message text.
+
+The server is started in the middleware's `__init__` before the `api_key` and `chats` checks, so the history stays
+readable while the plugin is idle. Cost: a plugin that is installed but not configured still opens the port. If the
+port is taken the error is logged and ignored; the digest never depends on the page. No login: anyone who can reach
+a local port of the machine can read the summaries (on a remote host the user tunnels with `ssh -L`).
+
+Left out on purpose: buttons that run, re-run or post (they spend money and need CSRF protection), editing the
+config, showing the original messages (private text on an unauthenticated page), live logs, usage charts.
+
+## 11. Configuration
 
 `<profile>/chat.digest/config.yaml`, read once at start:
 
@@ -209,23 +241,27 @@ posted (per Telegram chat and Topic) and whether the day is done, plus the spend
 api_key: sk-...                 # required; without it the plugin logs an error and stays idle
 base_url: https://api.openai.com/v1
 model: gpt-6-luna               # also shown in the header line
+reasoning_effort: none          # sent as reasoning.effort; null leaves the field out for gateways that reject it
 chats: []                       # Telegram chat ids to summarize; empty = off
 run_at: "00:30"                 # Beijing time
 monthly_budget_usd: 50
 price_per_million: {input: 0.10, cached_input: 0.01, output: 0.50}   # must match model
-dry_run: false                  # true: write the messages to <data dir>/dry-run/<date>.html instead of sending
+dry_run: false                  # true: record the messages in history.jsonl instead of sending
+web_port: 8765                  # history page on 127.0.0.1; null = off
 ```
 
 Enable it with `chat.digest` under `middlewares:` in the profile's `config.yaml`. `dry_run` exists so the output
-can be checked on real chats before anything is posted; a dry run records spend but not posted messages, and its
-group overview has no links to Topic summaries since none were sent.
+can be checked on real chats before anything is posted; a dry run records spend and its messages (marked dry run)
+in the history, but nothing as posted in `state.json`, and its group overview has no links to Topic summaries since
+none were sent.
 
 The model is called through the Responses API with `httpx`, which the EFB environment already has, so no OpenAI
 SDK is added. Text and images go in one `input` list, each image right after its row's text.
 
-## 11. Size, and what was left out
+## 12. Size, and what was left out
 
-Target: about **500 lines of plugin code** at most, cutting features rather than going over.
+Target: about **500 lines of plugin code** at most, cutting features rather than going over. The history page
+was added after that target was set and takes it to about 590.
 
 | part | lines (estimate) |
 |---|---:|
@@ -234,9 +270,11 @@ Target: about **500 lines of plugin code** at most, cutting features rather than
 | images: fetch, dedup, resize | 60 |
 | parts, model calls, budget | 120 |
 | rendering, sending, group overview | 80 |
-| **plugin code** | **≈ 460** |
-| tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge) | ≈ 250 |
-| README (install, enable, dry run) | ≈ 60 |
+| history file and its reader | 30 |
+| web page | 100 |
+| **plugin code** | **≈ 590** |
+| tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge) | ≈ 460 |
+| README (install, enable, dry run, web page) | ≈ 120 |
 
 Proposed, not built:
 
@@ -249,7 +287,7 @@ Proposed, not built:
 - OpenAI Batch or Flex (half price, but answers can take hours);
 - editing the group overview after a failed Topic is redone.
 
-## 12. Dependence on ETM
+## 13. Dependence on ETM
 
 No ETM change is needed. The plugin reads ETM's models (`msglog`, `topicassoc`, `slavechatinfo`), the aggregate
 payload in `pickle`, and uses `bot_manager.get_file` and `bot_manager.send_message`. The cost of not owning these

@@ -21,8 +21,10 @@ from ehforwarderbot.middleware import Middleware
 from ehforwarderbot.types import InstanceID, ModuleID
 from ruamel.yaml import YAML
 
+from .history import add_history
 from .model import BudgetExceeded, Model
 from .rows import BEIJING, Row, Topic, load_image, message_link, read_day
+from .web import serve
 
 __version__ = "0.1.0"
 
@@ -38,6 +40,7 @@ DEFAULTS = {
     "monthly_budget_usd": 50,
     "price_per_million": {"input": 0.10, "cached_input": 0.01, "output": 0.50},
     "dry_run": False,
+    "web_port": 8765,
 }
 MIN_ROWS = 10
 START_DELAY = 60
@@ -175,7 +178,7 @@ class Digest:
             return
         failed = len(entries) - len(done)
         footer = f"（另有 {failed} 个 Topic 未能生成总结）" if failed else ""
-        ok, message_id = self._post(chat, None, render(self.config["model"], answer, links, footer), day)
+        ok, message_id = self._post(chat, None, None, render(self.config["model"], answer, links, footer), day)
         if not dry:
             sent[key] = {"ok": ok, "id": message_id}
             self.save()
@@ -189,24 +192,38 @@ class Digest:
             log.exception("Summary of chat %s Topic %s failed", chat, topic.thread)
             return {"ok": False}
         links = {row.key: row.link for row in topic.rows}
-        ok, message_id = self._post(chat, topic.thread, render(self.config["model"], answer, links), day)
+        ok, message_id = self._post(chat, topic.thread, topic.name, render(self.config["model"], answer, links), day)
         return {"ok": ok, "id": message_id, "thread": topic.thread, "name": topic.name, "text": answer}
 
-    def _post(self, chat: str, thread: str | None, text: str, day: datetime.date) -> tuple[bool, int | None]:
-        if self.config["dry_run"]:
-            path = self.data_dir / "dry-run" / f"{day}.html"
-            path.parent.mkdir(exist_ok=True)
-            with path.open("a") as file:
-                file.write(f"<!-- chat {chat} Topic {thread or 'General'} -->\n{text}\n\n")
-            return True, None
-        try:
-            receipt = self.bot_manager.send_message(
-                int(chat), text, parse_mode="HTML", message_thread_id=int(thread) if thread else None
-            )
-        except Exception as error:  # noqa: BLE001 - no rights, closed Topic: skip this one
-            log.warning("Could not post the summary to chat %s Topic %s: %s", chat, thread, error)
-            return False, None
-        return True, receipt.message_id
+    def _post(
+        self, chat: str, thread: str | None, name: str | None, text: str, day: datetime.date
+    ) -> tuple[bool, int | None]:
+        """Send (or, in a dry run, only record) one message; ``name`` is the Topic's name, None for the overview."""
+        ok, message_id = True, None
+        if not self.config["dry_run"]:
+            try:
+                receipt = self.bot_manager.send_message(
+                    int(chat), text, parse_mode="HTML", message_thread_id=int(thread) if thread else None
+                )
+                message_id = receipt.message_id
+            except Exception as error:  # noqa: BLE001 - no rights, closed Topic: skip this one
+                log.warning("Could not post the summary to chat %s Topic %s: %s", chat, thread, error)
+                ok = False
+        add_history(
+            self.data_dir,
+            {
+                "day": day.isoformat(),
+                "chat": chat,
+                "thread": thread,
+                "name": name,
+                "overview": name is None,
+                "html": text,
+                "posted_id": message_id,
+                "dry_run": self.config["dry_run"],
+                "time": datetime.datetime.now(BEIJING).isoformat(timespec="seconds"),
+            },
+        )
+        return ok, message_id
 
     def load_image(self, row: Row) -> str | None:
         assert row.image is not None
@@ -230,6 +247,13 @@ class ChatDigestMiddleware(Middleware):
         super().__init__(instance_id)
         path = utils.get_config_path(self.middleware_id)
         config = (YAML(typ="safe").load(path) if path.exists() else None) or {}
+        data_dir = utils.get_data_path(self.middleware_id)
+        web_port = config.get("web_port", DEFAULTS["web_port"])
+        if web_port:  # before the checks below, so past summaries stay viewable while the plugin is idle
+            try:
+                serve(data_dir, web_port, {**DEFAULTS, **config})
+            except OSError as error:
+                log.warning("Chat digest: web page not started on port %s: %s", web_port, error)
         config["api_key"] = config.get("api_key") or os.environ.get("CHAT_DIGEST_API_KEY")
         if not config["api_key"]:
             log.error("Chat digest: no api_key in %s and no CHAT_DIGEST_API_KEY; staying idle", path)
@@ -237,7 +261,7 @@ class ChatDigestMiddleware(Middleware):
         if not config.get("chats"):
             log.info("Chat digest: no chats configured; staying idle")
             return
-        self.digest = Digest(config, utils.get_data_path(self.middleware_id))
+        self.digest = Digest(config, data_dir)
         threading.Thread(target=self.digest.loop, name="chat digest", daemon=True).start()
 
     def process_message(self, message: Message) -> Message | None:

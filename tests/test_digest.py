@@ -2,12 +2,14 @@
 
 import base64
 import datetime
+import http.client
 import http.server
 import io
 import itertools
 import json
 import logging
 import pickle
+import socket
 import threading
 from types import SimpleNamespace
 
@@ -18,9 +20,12 @@ from ehforwarderbot.message import LinkAttribute
 from peewee import SqliteDatabase
 from PIL import Image
 
-from efb_chat_digest import Digest
+import efb_chat_digest
+from efb_chat_digest import ChatDigestMiddleware, Digest
+from efb_chat_digest.history import read_history
 from efb_chat_digest.model import PART_TOKENS
 from efb_chat_digest.rows import load_image, read_day
+from efb_chat_digest.web import serve
 
 CHAT = "-1001234567890"
 DAY = datetime.date(2026, 12, 14)  # Beijing; starts 2026-12-13 16:00 UTC
@@ -360,3 +365,96 @@ def test_calls_without_usage_still_count_toward_the_limit(etm, tmp_path, image, 
     assert len(requests) == 1  # each call's worst case is above half the limit
     saved = json.loads((tmp_path / "data" / "state.json").read_text())
     assert saved["stopped"] in saved["spend"] and saved["spend"][saved["stopped"]] > 0.0005
+
+
+def test_history_keeps_each_posted_message_and_each_dry_run_one(etm, tmp_path, image):
+    busy_day()
+    make_digest(tmp_path, FakeBot(image), FakeModel()).run_day(DAY)
+    (tmp_path / "dry").mkdir()
+    make_digest(tmp_path / "dry", FakeBot(image), FakeModel(), dry_run=True).run_day(DAY)
+
+    posted = read_history(tmp_path / "data")
+    assert [(r["thread"], r["name"], r["overview"], r["posted_id"], r["dry_run"]) for r in posted] == [
+        ("5", "爬山群", False, 901, False),
+        ("7", "桌游群", False, 902, False),
+        (None, None, True, 903, False),
+    ]
+    assert all(
+        r["day"] == "2026-12-14" and r["chat"] == CHAT and "<blockquote expandable>" in r["html"] for r in posted
+    )
+    dry = read_history(tmp_path / "dry" / "data")
+    assert [(r["posted_id"], r["dry_run"]) for r in dry] == [(None, True)] * 3
+    assert not (tmp_path / "dry" / "data" / "dry-run").exists()
+
+
+def test_a_rerun_of_a_day_shows_only_its_latest_messages_and_a_cut_last_line_is_ignored(etm, tmp_path, image):
+    busy_day()
+    make_digest(tmp_path, FakeBot(image), FakeModel()).run_day(DAY)
+    state = tmp_path / "data" / "state.json"
+    state.write_text(json.dumps({**json.loads(state.read_text()), "day": None}))  # the documented way to re-run
+    make_digest(tmp_path, FakeBot(image), FakeModel(answer="第二次的总结")).run_day(DAY)
+    history = tmp_path / "data" / "history.jsonl"
+    assert len(history.read_text().splitlines()) == 6
+    with history.open("a") as file:
+        file.write('{"day": "2026-12-14", "chat": "-100123", "th')  # EFB died in the middle of a write
+
+    first, second, overview = read_history(tmp_path / "data")
+    assert "第二次的总结" in first["html"] and "第二次的总结" in second["html"] and overview["overview"]
+
+
+def fetch(address, path, method="GET", host=None):
+    connection = http.client.HTTPConnection(*address)
+    connection.request(method, path, headers={"Host": host} if host else {})
+    response = connection.getresponse()
+    return response.status, response.read().decode()
+
+
+@pytest.fixture
+def pages(etm, tmp_path, image):
+    """A real run and a dry run of the same day; one Topic is named like an HTML tag, one answer holds a tag."""
+    busy_day()
+    SlaveChatInfo.update(slave_chat_name="<script>alert(1)</script>").where(
+        SlaveChatInfo.slave_chat_uid == "1002"
+    ).execute()
+    make_digest(tmp_path, FakeBot(image), FakeModel(answer="1. <script>alert(2)</script> [引用1](m1)")).run_day(DAY)
+    state = tmp_path / "data" / "state.json"
+    state.write_text(json.dumps({**json.loads(state.read_text()), "day": None}))
+    make_digest(tmp_path, FakeBot(image), FakeModel(), dry_run=True).run_day(DAY)
+    server = serve(tmp_path / "data", 0, {"monthly_budget_usd": 50, "dry_run": False})
+    yield server.server_address
+    server.shutdown()
+    server.server_close()
+
+
+def test_page_shows_real_and_dry_run_summaries_escaped_on_loopback_only(pages):
+    assert pages[0] == "127.0.0.1"
+    status, index = fetch(pages, "/")
+    assert status == 200 and "2026-12-14" in index and "6 summaries" in index and "USD spent" in index
+    status, day = fetch(pages, "/day/2026-12-14")
+    assert status == 200 and day.count("dry run</span>") == 3
+    assert "https://t.me/c/1234567890/5/901" in day  # the posted summary links to its Telegram message
+    assert "<script>" not in day
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in day  # the Topic name
+    assert "&lt;script&gt;alert(2)&lt;/script&gt;" in day  # the message text
+
+
+def test_page_refuses_other_hosts_and_writes_and_can_search(pages):
+    assert fetch(pages, "/", host="evil.example")[0] == 403
+    assert fetch(pages, "/", host=f"localhost:{pages[1]}")[0] == 200
+    assert fetch(pages, "/", method="POST")[0] == 405
+    assert fetch(pages, "/day/2026-12-14/extra")[0] == 404
+    assert "2 summaries" in fetch(pages, "/?q=alert(2)")[1]  # only the two real Topic summaries have this text
+    assert "nothing yet" in fetch(pages, "/?q=no-such-text")[1]
+
+
+def test_an_idle_plugin_serves_its_history_and_a_taken_port_does_not_stop_it(tmp_path, monkeypatch):
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    monkeypatch.setattr(efb_chat_digest.utils, "get_config_path", lambda _: tmp_path / "no-config.yaml")
+    monkeypatch.setattr(efb_chat_digest.utils, "get_data_path", lambda _: tmp_path)
+    monkeypatch.setitem(efb_chat_digest.DEFAULTS, "web_port", port)
+
+    ChatDigestMiddleware()  # no api_key: idle, but the page is up
+    assert fetch(("127.0.0.1", port), "/")[0] == 200
+    ChatDigestMiddleware()  # the port is taken now: logged, not raised
