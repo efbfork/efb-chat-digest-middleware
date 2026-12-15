@@ -43,6 +43,8 @@ MIN_ROWS = 10
 START_DELAY = 60
 MESSAGE_LIMIT = 4096
 LINK_RE = re.compile(r"\[([^\[\]\n]+)\]\(([mt]\d+)\)")
+BARE_KEY_RE = re.compile(r"(?<![A-Za-z0-9_])(m\d+)(?![A-Za-z0-9_])")
+LINK_OR_KEY_RE = re.compile(LINK_RE.pattern + "|" + BARE_KEY_RE.pattern)
 
 
 def utf16_len(text: str) -> int:
@@ -50,10 +52,18 @@ def utf16_len(text: str) -> int:
 
 
 def _linked(text: str, links: dict[str, str | None]) -> str:
-    """HTML-escape ``text`` and turn ``[label](key)`` into a link; a key not in ``links`` keeps only its label."""
+    """HTML-escape ``text`` and turn ``[label](key)`` into a link; a key not in ``links`` keeps only its label.
+
+    A bare message key such as ``m12`` that is in ``links`` becomes a link too: after several parts the model
+    sometimes writes the keys as plain text."""
     out, position = [], 0
-    for match in LINK_RE.finditer(text):
+    for match in LINK_OR_KEY_RE.finditer(text):
         out.append(html.escape(text[position : match.start()]))
+        if match[3]:
+            url = links.get(match[3])
+            out.append(f'<a href="{html.escape(url)}">{match[3]}</a>' if url else match[3])
+            position = match.end()
+            continue
         label, url = html.escape(f"[{match[1]}]"), links.get(match[2])
         out.append(f'<a href="{html.escape(url)}">{label}</a>' if url else label)
         position = match.end()

@@ -50,12 +50,12 @@ class FakeBot:
 
 
 class FakeModel:
-    def __init__(self, input_tokens=1000):
-        self.requests, self.input_tokens = [], input_tokens
+    def __init__(self, input_tokens=1000, answer=ANSWER):
+        self.requests, self.input_tokens, self.answer = [], input_tokens, answer
 
     def __call__(self, request):
         self.requests.append(json.loads(request.content))
-        answer = OVERVIEW if "全群概览" in self.requests[-1]["instructions"] else ANSWER
+        answer = OVERVIEW if "全群概览" in self.requests[-1]["instructions"] else self.answer
         return httpx.Response(
             200,
             json={
@@ -289,6 +289,21 @@ def test_long_topic_day_is_cut_into_parts_of_at_most_49k_tokens(etm, tmp_path, i
     assert max(sizes) <= PART_TOKENS and sizes[0] > PART_TOKENS - 2100  # cut at the limit, not before
     assert [note["max_output_tokens"] for note in notes] == [400, 400, 400]
     assert "第 3 部分笔记" in request_text(final) and final["max_output_tokens"] == 1000
+
+
+def test_message_keys_written_as_plain_text_after_several_parts_still_become_links(etm, tmp_path, image):
+    for minute in range(60):
+        add(GAMES, minute, "长" * 2000, thread="7")
+    answer = "本日群聊总结如下：\n1. 聊桌游（m1-m3、m999）见m2，[引用1](m1)；Team1 与 m10x 不是编号"
+    bot, model = FakeBot(image), FakeModel(answer=answer)
+    make_digest(tmp_path, bot, model).run_day(DAY)
+
+    assert len(model.requests) == 4  # three parts and the final step
+    post = bot.sent[0][2]
+    link = "https://t.me/c/1234567890/7/"
+    assert post.count(f'<a href="{link}') == 4
+    assert f'<a href="{link}100">m1</a>-<a href="{link}102">m3</a>、m999）见<a href="{link}101">m2</a>' in post
+    assert f'<a href="{link}100">[引用1]</a>；Team1 与 m10x 不是编号' in post
 
 
 def test_reasoning_is_sent_by_default_and_left_out_when_null(etm, tmp_path, image):
