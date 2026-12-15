@@ -1,7 +1,7 @@
 # efb-chat-digest-middleware
 
 EFB middleware that posts a daily summary of bridged group chat. For each Telegram Topic that is switched on and had
-more than 10 messages on the previous day (Beijing time), it posts a short summary in that Topic, with links back to
+more than 10 messages on the previous day (Beijing time), it posts a summary in that Topic, with links back to
 the original messages. For a group switched on as a whole it also posts, in General, an overview that links to each
 Topic's summary. Everything is off until an ETM admin types `/digest on` (see [Switch on and off](#switch-on-and-off)).
 

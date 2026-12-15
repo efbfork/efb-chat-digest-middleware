@@ -28,7 +28,7 @@ from telegram.request import HTTPXRequest
 import efb_chat_digest
 from efb_chat_digest import ChatDigestMiddleware, Digest
 from efb_chat_digest.history import read_history
-from efb_chat_digest.model import PART_TOKENS
+from efb_chat_digest.model import NOTE_OUT, PART_TOKENS, SUMMARY_OUT, TEXT_RATE
 from efb_chat_digest.rows import load_image, read_day
 from efb_chat_digest.web import serve
 
@@ -291,21 +291,30 @@ def test_restart_mid_day_does_not_post_again(etm, tmp_path, image):
 
 def test_long_topic_day_is_cut_into_parts_of_at_most_49k_tokens(etm, tmp_path, image):
     for minute in range(60):
-        add(GAMES, minute, "长" * 2000, thread="7")
+        add(GAMES, minute, "长" * 3000, thread="7")
     model = FakeModel()
     make_digest(tmp_path, FakeBot(image), model).run_day(DAY)
 
     notes, final = model.requests[:-1], model.requests[-1]
     assert len(notes) == 3
-    sizes = [len(request_text(note)) for note in notes]  # one character counts as one token
-    assert max(sizes) <= PART_TOKENS and sizes[0] > PART_TOKENS - 2100  # cut at the limit, not before
-    assert [note["max_output_tokens"] for note in notes] == [400, 400, 400]
-    assert "第 3 部分笔记" in request_text(final) and final["max_output_tokens"] == 1000
+    sizes = [len(request_text(note)) * TEXT_RATE for note in notes]
+    assert max(sizes) <= PART_TOKENS and sizes[0] > PART_TOKENS - 3200  # cut at the limit, not before
+    assert [note["max_output_tokens"] for note in notes] == [NOTE_OUT] * 3
+    assert "第 3 部分笔记" in request_text(final) and final["max_output_tokens"] == SUMMARY_OUT
+
+
+def test_a_day_whose_characters_exceed_the_part_size_but_whose_tokens_fit_is_one_call(etm, tmp_path, image):
+    for minute in range(60):
+        add(GAMES, minute, "长" * 1000, thread="7")  # 60,000 characters, about 42,000 tokens
+    model = FakeModel()
+    make_digest(tmp_path, FakeBot(image), model).run_day(DAY)
+
+    assert [request["max_output_tokens"] for request in model.requests] == [SUMMARY_OUT]
 
 
 def test_message_keys_written_as_plain_text_after_several_parts_still_become_links(etm, tmp_path, image):
     for minute in range(60):
-        add(GAMES, minute, "长" * 2000, thread="7")
+        add(GAMES, minute, "长" * 3000, thread="7")
     answer = "本日群聊总结如下：\n1. 聊桌游（m1-m3、m999）见m2，[引用1](m1)；Team1 与 m10x 不是编号"
     bot, model = FakeBot(image), FakeModel(answer=answer)
     make_digest(tmp_path, bot, model).run_day(DAY)
@@ -332,7 +341,7 @@ def test_reasoning_is_sent_by_default_and_left_out_when_null(etm, tmp_path, imag
 def test_budget_stops_calls_before_they_could_pass_the_limit(etm, tmp_path, image):
     busy_day()
     bot, model = FakeBot(image), FakeModel(input_tokens=5000)  # each call costs 0.00055 USD
-    make_digest(tmp_path, bot, model, monthly_budget_usd=0.001).run_day(DAY)
+    make_digest(tmp_path, bot, model, monthly_budget_usd=0.002).run_day(DAY)
 
     assert len(model.requests) == 1 and len(bot.sent) == 1
     month = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).strftime("%Y-%m")
@@ -366,7 +375,7 @@ def test_calls_without_usage_still_count_toward_the_limit(etm, tmp_path, image, 
     busy_day()
     requests = []
     make_digest(
-        tmp_path, FakeBot(image), lambda request: requests.append(request) or gateway(request), monthly_budget_usd=0.001
+        tmp_path, FakeBot(image), lambda request: requests.append(request) or gateway(request), monthly_budget_usd=0.002
     ).run_day(DAY)
 
     assert len(requests) == 1  # each call's worst case is above half the limit

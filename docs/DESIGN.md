@@ -12,7 +12,7 @@ queries) and from OpenAI's published GPT-6 Luna prices and vision rules, read on
 Someone who did not follow a busy day in dozens of bridged QQ/WeChat groups wants to learn in about a minute what
 happened, and to jump to the original messages when a point interests them. Everything else follows from that:
 
-- One short summary per Topic, posted in that Topic, so each conversation gets its own digest where it happened.
+- One summary per Topic, posted in that Topic, so each conversation gets its own digest where it happened.
 - One summary per Telegram group, posted in General, that names each Topic's main points and links to that
   Topic's summary.
 - Only where the user asked for it: nothing is posted until an admin switches a Topic or a group on in the chat.
@@ -105,26 +105,37 @@ switches; saving `state.json` takes a second lock so two threads never write it 
 
 ## 4. Reading a long day: calls of about 50k tokens
 
-Each model call gets at most **49,000 input tokens**, with up to 1,000 more for the answer. Why: the model accepts
-far more, but very long prompts are where models lose detail, and a fixed small size keeps each call's cost and
-worst case predictable.
+Each model call gets at most **49,000 input tokens**, with up to 3,000 more for the answer. Why: the model accepts
+far more, but very long prompts are where models lose detail, and a fixed size keeps each call's cost and worst case
+predictable.
 
-The plugin counts tokens locally with a deliberately high estimate: **1 token per character** of text (the
-o200k tokenizer measured 0.729 on this chat), **12 tokens per row** for key, name and time, **308 per image**
-(section 5), and 300 for the instructions. It does not call a token-counting endpoint first; the real counts come
-back in each answer's `usage` and are what the budget records.
+The answer allowance is deliberately generous. A first version allowed 1,000 tokens (a split of the "about 50k" per
+call into 49k in and 1k out), and a busy Topic-day came back with too few points: the small caps and the prompt's
+brevity left no room for them. 3,000 tokens of Chinese is about 3,200 to 4,050 visible
+characters (measured with the o200k tokenizer on answers made of numbered points with 0 to 4 citations each), so a
+full answer still fits one Telegram message (section 8). The prompt asks for one point per subject, no merging of
+unrelated subjects, and the whole day in time order; each point stays short.
+
+The plugin counts tokens locally, with two sets of rates. Cutting a day into parts uses the rates measured on
+gpt-6-luna: **0.7 token per character** of text (measured 0.46 to 0.69 on real chunks; the o200k tokenizer gave
+0.729), **12 tokens per row** for key, name and time, **216 per image** (measured 198 to 216, section 5), and 300 for
+the instructions. The budget check (section 6) uses an upper bound: **1 token per character** and **308 per image**,
+the most a 512×512 image can take. Why two: with the upper bound alone a Topic-day of about 44,000 tokens at the measured rates was estimated at
+67,000 and cut in two, with each half's note held to a short size; the upper bound is right for a spending
+limit and wrong for sizing a call. It does not call a token-counting endpoint first; the real counts come back in
+each answer's `usage` and are what the budget records.
 
 - A Topic-day that fits in one call is summarized in one call.
 - Otherwise rows are cut, in time order, into parts of up to 49,000 tokens. Each part gets a note call (at most
-  400 output tokens) that lists what was discussed, with times and message keys. A final call reads all notes and
+  1,500 output tokens) that lists every discussion, with times and message keys. A final call reads all notes and
   writes the summary. Notes keep the times so a later correction wins over an earlier statement.
 
-The busiest Topic-day had 1,951 rows, 239,397 characters and 688 distinct images: about 475,000 tokens, so about
-10 parts and a final call reading about 4,300 tokens. One final call has room for about 120 notes, twelve times
-the worst day, so there is no second merge level.
+The busiest Topic-day had 1,951 rows, 239,397 characters and 688 distinct images: about 340,000 tokens at the
+measured rates, so about 8 parts and a final call reading at most about 12,000 tokens of notes. One final call has
+room for about 32 notes, four times the worst day, so there is no second merge level.
 
-The group overview reads the finished Topic summaries of that chat (at most 1,000 tokens each, at most 11 active
-Topics in one chat on the busiest day), which fits in one call.
+The group overview reads the finished Topic summaries of that chat (at most 3,000 tokens each, at most 11 active
+Topics in one chat on the busiest day: 33,000 tokens), which fits in one call.
 
 ## 5. Images
 
@@ -141,37 +152,40 @@ cheaply and only once.
 - **Size:** the image is fetched through ETM (`bot_manager.get_file` with the bot that sent it), shrunk with
   Pillow to fit 512×512, re-encoded as JPEG and sent inline as base64 with `detail: low`. At that size an image is
   at most 16×16 = 256 patches of 32 px; with the 1.2 multiplier listed for GPT-5.6 Luna that is **308 tokens**
-  at most. GPT-6 Luna's own multiplier is not published; the first real call's `usage` shows it, and section 6
-  shows the ceiling holds even at three times this number. The Telegram file URL contains the bot token, so the
-  plugin sends bytes, never the URL, and never logs it. It downloads with `urllib`, not `httpx`, because `httpx`
+  at most. On real chunks GPT-6 Luna took 198 to 216 tokens per image (multiplier 1.2, so 308 is the ceiling).
+  The Telegram file URL contains the bot token, so the plugin sends bytes, never the URL, and never logs it. It downloads with `urllib`, not `httpx`, because `httpx`
   logs every request URL at INFO.
 - **Failure:** if an image cannot be fetched or decoded, the row gets `[图片无法读取]` and the summary goes on.
 
 ## 6. Cost ceiling: 50 USD a month, hard stop
 
 **Worst case.** Assume every day of a 31-day month is the busiest day seen (16,718 rows, 1.93 M characters,
-7,114 distinct images over 244 Topic-days), 1 token per character, 308 tokens per image, 12 per row, 1,000 output
-tokens per Topic summary, 400 per note and 600 per group overview:
+7,114 distinct images over 244 Topic-days), at the upper-bound rates (1 token per character, 308 per image, 12 per
+row) and with every answer as long as its cap: 3,000 output tokens per Topic summary, 1,500 per note and 1,000 per
+group overview. At most 127 notes a day (twice the day's estimate at the measured rates, 3.09 M tokens, over the
+48,700 that fit in a part) and at most 122 overviews (one per two Topics):
 
 | per day | tokens | USD |
 |---|---:|---:|
-| input: text 1.93 M + images 2.19 M + row overhead 0.20 M + instructions and notes 0.25 M | 4.6 M | 0.46 |
-| output | 0.32 M | 0.16 |
+| input: text 1.93 M + images 2.19 M + row overhead 0.20 M | 4.32 M | 0.43 |
+| input: instructions 493 calls × 300 = 0.15 M, notes read by the final calls 127 × 1,500 = 0.19 M, summaries read by the overviews 244 × 3,000 = 0.73 M | 1.07 M | 0.11 |
+| output: summaries 244 × 3,000 = 0.73 M, notes 127 × 1,500 = 0.19 M, overviews 122 × 1,000 = 0.12 M | 1.04 M | 0.52 |
+| total | | 1.06 |
 
 At GPT-6 Luna prices (0.10 USD per 1 M input, 0.01 cached, 0.50 output; reasoning set to `none`) that is about
-**19 USD a month**. The same rules applied to the real 30 days give about 12.60 USD. If images cost three times
-the assumed 308 tokens, the worst month is about 33 USD. So in normal use the ceiling is never reached.
+**33 USD a month**, 1.06 × 31, under the 50 USD limit. (The first version's caps, 1,000 / 400 / 600, gave 19 USD in this scenario and
+12.60 USD on the real 30 days.) In normal use the ceiling is never reached.
 
 **Enforcement.** The ceiling is there for what the estimate cannot see: a price change, another model in the
 config, a bug that loops. Before every call the plugin adds this month's recorded spend to the call's maximum cost
-(estimated input plus full output allowance at the configured prices). If that would pass `monthly_budget_usd`
-(default 50), it makes no more model calls until the next Beijing month: the remaining Topics of the day get no
+(input at the upper-bound rates plus the full output allowance at the configured prices). If that would pass
+`monthly_budget_usd` (default 50), it makes no more model calls until the next Beijing month: the remaining Topics of the day get no
 summary and a warning is logged. After every call the real `usage` (input, cached input, output including
 reasoning) is priced and added to the month's spend, which is saved to disk at once. Because every call is checked
-in advance, the overshoot is limited to one call's estimate error, well under one cent (a full call costs at most
-0.0054 USD). Retries are counted like any call.
+in advance, the overshoot is limited to one call's estimate error, well under one cent (a call of 49,000 tokens costs at
+most 0.0064 USD in input and output together; at the upper-bound estimate it is checked as at most about 0.0085 USD). Retries are counted like any call.
 
-No downgrade path (text-only mode when the money runs low): with the worst month at 19 to 33 USD it would be code
+No downgrade path (text-only mode when the money runs low): with the worst month at 33 USD it would be code
 for a case that should not happen.
 
 ## 7. Links back to the original messages
@@ -212,8 +226,9 @@ The same shape as the reference bot: a header line, then the whole summary folde
   Topics could not be summarized it ends with a fixed line, `（另有 N 个 Topic 未能生成总结）`.
 - The group overview is posted only when the chat had at least two Topic summaries that day; otherwise it would
   repeat the only one.
-- Telegram allows 4,096 characters per message. A 1,000-token answer stays under that in Chinese; if a rendered
-  summary is still longer, it is cut after the last whole point that fits and ends with `……`.
+- Telegram allows 4,096 characters per message. A 3,000-token answer stays under that in Chinese (at most about
+  4,050 visible characters with the header, measured on answers without citations; citations shrink to `[引用n]`);
+  if a rendered summary is still longer, it is cut after the last whole point that fits and ends with `……`.
 
 ## 9. Failures and re-runs
 

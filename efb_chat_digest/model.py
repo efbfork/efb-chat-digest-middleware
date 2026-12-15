@@ -16,8 +16,12 @@ log = logging.getLogger(__name__)
 PART_TOKENS = 49_000
 INSTRUCTION_TOKENS = 300
 ROW_TOKENS = 12
-IMAGE_TOKENS = 308
-SUMMARY_OUT, NOTE_OUT, OVERVIEW_OUT = 1000, 400, 600
+# Parts are cut with rates measured on gpt-6-luna (0.46-0.69 tokens per character, 216 per image at most); the
+# budget check uses an upper bound (1 per character, 308 per image: a full 512x512 image).
+TEXT_RATE, IMAGE_TOKENS = 0.7, 216
+WORST_TEXT_RATE, WORST_IMAGE_TOKENS = 1, 308
+# 3,000 output tokens of Chinese stay under Telegram's 4,096 characters per message.
+SUMMARY_OUT, NOTE_OUT, OVERVIEW_OUT = 3000, 1500, 1000
 ATTEMPTS, RETRY_PAUSE = 3, 20
 
 SUMMARY = """你是一个专业的群聊概括助手。你的任务是用符合群聊风格的语气概括对话内容。
@@ -29,18 +33,18 @@ m1
 ====================
 
 请遵循以下指南：
-1. 如果对话包含多个主题，请分条概括，每条一个序号
+1. 如果对话包含多个主题，请分条概括，每条一个序号；不要把不相关的主题合并成一条，要按时间顺序覆盖全天的讨论，包括后半段
 2. 如果对话中提到图片，请在概括中包含相关内容描述
 3. 引用原对话时只写消息编号，格式为：[引用1](m12)、[关键字1](m15)等
 4. 只写纯文本和上面的引用，不要用其他格式
-5. 概括要简洁明了，捕捉对话的主要内容和情绪
+5. 每一条概括要简洁明了，捕捉对话的主要内容和情绪
 6. 概括的开头使用"本日群聊总结如下：\""""
 
 FROM_NOTES = """
-你拿到的不是原始对话，而是按时间顺序分段写的笔记。引用时使用笔记里的消息编号，每个编号都写成 [引用1](m12) 的形式，不要把编号直接写在文字里；较晚的说法比较早的更准。"""
+你拿到的不是原始对话，而是按时间顺序分段写的笔记。引用时使用笔记里的消息编号，每个编号都写成 [引用1](m12) 的形式，不要把编号直接写在文字里；较晚的说法比较早的更准。笔记里的每个话题都要写进总结。"""
 
 NOTE = """下面是一天群聊记录的第 {} 部分（共 {} 部分），格式同上：每条消息以消息编号开头。
-请用简短的笔记列出这部分讨论了什么：每条写明时间、要点和相关的消息编号（如 m12），图片写明内容。只写纯文本。"""
+请用笔记列出这部分讨论过的每一个话题，一个都不要漏，也不要合并不相关的话题：每条写明时间、要点和相关的消息编号（如 m12），图片写明内容。只写纯文本。"""
 
 OVERVIEW = """你是一个专业的群聊概括助手。下面是同一个群里各个话题今天的总结，每段以话题编号（t1、t2……）和话题名开头。
 请写一份全群概览：
@@ -54,9 +58,10 @@ class BudgetExceeded(Exception):
     pass
 
 
-def row_tokens(row: Row) -> int:
-    """A high estimate: one token per character, plus the key, name and time, plus one small image."""
-    return len(row.text) + ROW_TOKENS + (IMAGE_TOKENS if row.image else 0)
+def row_tokens(row: Row, worst: bool = False) -> int:
+    """Characters at a token rate, plus the key, name and time, plus one image: measured, or an upper bound."""
+    rate, image = (WORST_TEXT_RATE, WORST_IMAGE_TOKENS) if worst else (TEXT_RATE, IMAGE_TOKENS)
+    return int(len(row.text) * rate) + ROW_TOKENS + (image if row.image else 0)
 
 
 def split_parts(rows: list[Row]) -> list[list[Row]]:
@@ -112,7 +117,7 @@ class Model:
 
     @staticmethod
     def _estimate(rows: list[Row]) -> int:
-        return sum(map(row_tokens, rows)) + INSTRUCTION_TOKENS
+        return sum(row_tokens(row, worst=True) for row in rows) + INSTRUCTION_TOKENS
 
     @staticmethod
     def _content(rows: list[Row], load_image: Callable[[Row], str | None]) -> list[dict]:
