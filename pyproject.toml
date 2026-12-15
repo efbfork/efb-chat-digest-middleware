@@ -1,0 +1,25 @@
+[project]
+name = "efb-chat-digest-middleware"
+version = "0.1.0"
+description = "Post a daily model-written summary of bridged group chat in each Telegram Topic, for EFB Telegram Master."
+readme = "README.md"
+requires-python = ">=3.10"
+# Also needs efb-telegram-master (the Ovler-Young fork, see README); it is not on PyPI in that form.
+dependencies = ["ehforwarderbot>=2.1.1", "httpx", "pillow", "ruamel.yaml"]
+
+[project.optional-dependencies]
+tests = ["pytest"]
+
+[project.entry-points."ehforwarderbot.middleware"]
+"chat.digest" = "efb_chat_digest:ChatDigestMiddleware"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["efb_chat_digest*"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"

@@ -1,0 +1,194 @@
+"""Model calls through the Responses API: parts of about 50k tokens, under a monthly spending limit."""
+
+from __future__ import annotations
+
+import datetime
+import logging
+import time
+from collections.abc import Callable
+
+import httpx
+
+from .rows import BEIJING, Row
+
+log = logging.getLogger(__name__)
+
+PART_TOKENS = 49_000
+INSTRUCTION_TOKENS = 300
+ROW_TOKENS = 12
+IMAGE_TOKENS = 308
+SUMMARY_OUT, NOTE_OUT, OVERVIEW_OUT = 1000, 400, 600
+ATTEMPTS, RETRY_PAUSE = 3, 20
+
+SUMMARY = """你是一个专业的群聊概括助手。你的任务是用符合群聊风格的语气概括对话内容。
+对话将按以下格式提供，每条消息以消息编号开头：
+====================
+m1
+用户名: 时间
+发言内容
+====================
+
+请遵循以下指南：
+1. 如果对话包含多个主题，请分条概括，每条一个序号
+2. 如果对话中提到图片，请在概括中包含相关内容描述
+3. 引用原对话时只写消息编号，格式为：[引用1](m12)、[关键字1](m15)等
+4. 只写纯文本和上面的引用，不要用其他格式
+5. 概括要简洁明了，捕捉对话的主要内容和情绪
+6. 概括的开头使用"本日群聊总结如下：\""""
+
+FROM_NOTES = """
+你拿到的不是原始对话，而是按时间顺序分段写的笔记。引用时使用笔记里的消息编号；较晚的说法比较早的更准。"""
+
+NOTE = """下面是一天群聊记录的第 {} 部分（共 {} 部分），格式同上：每条消息以消息编号开头。
+请用简短的笔记列出这部分讨论了什么：每条写明时间、要点和相关的消息编号（如 m12），图片写明内容。只写纯文本。"""
+
+OVERVIEW = """你是一个专业的群聊概括助手。下面是同一个群里各个话题今天的总结，每段以话题编号（t1、t2……）和话题名开头。
+请写一份全群概览：
+1. 分条写，每条写一个话题名和它最重要的一两件事
+2. 用话题编号链接到对应的总结，格式为：[话题名](t1)
+3. 只写纯文本和上面的链接，不要用其他格式
+4. 开头使用"本日群聊总结如下：\""""
+
+
+class BudgetExceeded(Exception):
+    pass
+
+
+def row_tokens(row: Row) -> int:
+    """A high estimate: one token per character, plus the key, name and time, plus one small image."""
+    return len(row.text) + ROW_TOKENS + (IMAGE_TOKENS if row.image else 0)
+
+
+def split_parts(rows: list[Row]) -> list[list[Row]]:
+    parts: list[list[Row]] = [[]]
+    size = 0
+    for row in rows:
+        if parts[-1] and size + row_tokens(row) > PART_TOKENS - INSTRUCTION_TOKENS:
+            parts.append([])
+            size = 0
+        parts[-1].append(row)
+        size += row_tokens(row)
+    return parts
+
+
+class Model:
+    def __init__(
+        self, config: dict, state: dict, save: Callable[[], None], transport: httpx.BaseTransport | None = None
+    ):
+        self.name = config["model"]
+        self.limit = float(config["monthly_budget_usd"])
+        self.prices = config["price_per_million"]
+        self.state, self.save = state, save
+        self.client = httpx.Client(
+            base_url=config["base_url"],
+            timeout=180,
+            transport=transport,
+            headers={"Authorization": f"Bearer {config['api_key']}"},
+        )
+
+    def summarize(self, rows: list[Row], load_image: Callable[[Row], str | None]) -> str:
+        parts = split_parts(rows)
+        if len(parts) == 1:
+            return self._call(SUMMARY, self._content(rows, load_image), self._estimate(rows), SUMMARY_OUT)
+        notes = []
+        for number, part in enumerate(parts, 1):
+            note = self._call(
+                SUMMARY + "\n\n" + NOTE.format(number, len(parts)),
+                self._content(part, load_image),
+                self._estimate(part),
+                NOTE_OUT,
+            )
+            notes.append(f"第 {number} 部分笔记：\n{note}")
+        text = "\n\n".join(notes)
+        return self._call(
+            SUMMARY + FROM_NOTES, [{"type": "input_text", "text": text}], len(text) + INSTRUCTION_TOKENS, SUMMARY_OUT
+        )
+
+    def overview(self, text: str) -> str:
+        return self._call(
+            OVERVIEW, [{"type": "input_text", "text": text}], len(text) + INSTRUCTION_TOKENS, OVERVIEW_OUT
+        )
+
+    @staticmethod
+    def _estimate(rows: list[Row]) -> int:
+        return sum(map(row_tokens, rows)) + INSTRUCTION_TOKENS
+
+    @staticmethod
+    def _content(rows: list[Row], load_image: Callable[[Row], str | None]) -> list[dict]:
+        """Rows as text, each image right after its row; consecutive text is joined into one item."""
+        content: list[dict] = []
+        text: list[str] = []
+        for row in rows:
+            text.append(f"====================\n{row.key}\n{row.text}")
+            if row.image:
+                url = load_image(row)
+                if url is None:
+                    text.append("[图片无法读取]")
+                    continue
+                content.append({"type": "input_text", "text": "\n".join(text)})
+                content.append({"type": "input_image", "image_url": url, "detail": "low"})
+                text = []
+        if text:
+            content.append({"type": "input_text", "text": "\n".join(text)})
+        return content
+
+    def _call(self, instructions: str, content: list[dict], estimate: int, max_out: int) -> str:
+        """Check the worst cost of this call against the month's spending before every attempt."""
+        month = datetime.datetime.now(BEIJING).strftime("%Y-%m")
+        spend = self.state.setdefault("spend", {})
+        worst = (estimate * self.prices["input"] + max_out * self.prices["output"]) / 1e6
+        for attempt in range(1, ATTEMPTS + 1):
+            if self.state.get("stopped") == month or spend.get(month, 0.0) + worst > self.limit:
+                self.state["stopped"] = month
+                self.save()
+                raise BudgetExceeded(
+                    f"monthly budget of {self.limit} USD reached ({spend.get(month, 0.0):.4f} USD spent in {month})"
+                )
+            try:
+                response = self.client.post(
+                    "responses",
+                    json={
+                        "model": self.name,
+                        "instructions": instructions,
+                        "input": [{"role": "user", "content": content}],
+                        "max_output_tokens": max_out,
+                        "reasoning": {"effort": "none"},
+                        "store": False,
+                    },
+                )
+                if response.status_code != 429 and response.status_code < 500:
+                    break
+                error: Exception = httpx.HTTPStatusError(
+                    f"HTTP {response.status_code}", request=response.request, response=response
+                )
+            except httpx.TransportError as transport_error:
+                error = transport_error
+            if attempt == ATTEMPTS:
+                raise error
+            log.warning("Model call failed (%s), retrying", error)
+            time.sleep(RETRY_PAUSE * attempt)
+        if response.is_error:
+            raise httpx.HTTPStatusError(
+                f"HTTP {response.status_code}: {response.text[:300]}", request=response.request, response=response
+            )
+        data = response.json()
+        usage = data["usage"]
+        cached = (usage.get("input_tokens_details") or {}).get("cached_tokens", 0)
+        cost = (
+            (usage["input_tokens"] - cached) * self.prices["input"]
+            + cached * self.prices["cached_input"]
+            + usage["output_tokens"] * self.prices["output"]
+        ) / 1e6
+        spend[month] = spend.get(month, 0.0) + cost
+        self.save()
+        log.info("Model call: %s tokens in, %s out, %.5f USD", usage["input_tokens"], usage["output_tokens"], cost)
+        answer = "".join(
+            part.get("text", "")
+            for item in data.get("output", [])
+            if item.get("type") == "message"
+            for part in item.get("content", [])
+            if part.get("type") == "output_text"
+        ).strip()
+        if not answer:
+            raise ValueError("The model returned no text.")
+        return answer
