@@ -2,10 +2,13 @@
 
 import base64
 import datetime
+import http.server
 import io
 import itertools
 import json
+import logging
 import pickle
+import threading
 from types import SimpleNamespace
 
 import httpx
@@ -17,7 +20,7 @@ from PIL import Image
 
 from efb_chat_digest import Digest
 from efb_chat_digest.model import PART_TOKENS
-from efb_chat_digest.rows import read_day
+from efb_chat_digest.rows import load_image, read_day
 
 CHAT = "-1001234567890"
 DAY = datetime.date(2026, 12, 14)  # Beijing; starts 2026-12-13 16:00 UTC
@@ -104,20 +107,20 @@ def image(tmp_path):
 message_ids = itertools.count(100)
 
 
-def add(origin, minute, text="", thread=None, media_type="Text", photo=None, misc=None, chat=CHAT):
+def add(origin, minute, text="", thread=None, media_type="Text", photo=None, misc=None, chat=CHAT, outgoing=False):
     MsgLog.create(
         master_msg_id=f"{chat}.{next(message_ids)}",
         slave_message_id="s",
         text=text,
         slave_origin_uid=origin,
-        slave_member_uid=f"{origin.split()[0]} 42 {origin.split()[1]}",
+        slave_member_uid=f"{origin.split()[0]} {'__self__' if outgoing else 42} {origin.split()[1]}",
         media_type=media_type,
         mime="image/jpeg" if photo else None,
         file_id=photo and f"id-{photo}",
         file_unique_id=photo,
         msg_type="Image" if photo else "Text",
         pickle=misc and pickle.dumps(misc),
-        sent_to="blueset.telegram",
+        sent_to=origin.split()[0] if outgoing else "blueset.telegram",
         master_message_thread_id=thread,
         time=datetime.datetime(2026, 12, 13, 16) + datetime.timedelta(minutes=minute),
     )
@@ -199,6 +202,19 @@ def test_rows_are_read_per_topic_with_removed_children_and_repeated_photos_handl
     assert card.text == "Bob: 00:04\n看这个\n[路线图] https://example.com/r"
 
 
+def test_a_message_sent_from_telegram_is_in_the_same_topic_day(etm):
+    add(HIKING, 1, "周六去爬山吗")
+    add(HIKING, 2, "我去，几点集合？", outgoing=True)  # the row ETM writes for a Telegram user's message
+    add(HIKING, 3, media_type="Photo", photo="mine", outgoing=True)
+    [topic] = read_day(CHAT, DAY)
+
+    assert [row.text for row in topic.rows[:2]] == [
+        "Bob: 00:01\n周六去爬山吗",
+        "Telegram 用户: 00:02\n我去，几点集合？",
+    ]
+    assert topic.rows[2].image == ("id-mine", None)
+
+
 def test_day_posts_each_topic_and_an_overview_with_only_known_links(etm, tmp_path, image):
     busy_day()
     bot, model = FakeBot(image), FakeModel()
@@ -220,6 +236,31 @@ def test_day_posts_each_topic_and_an_overview_with_only_known_links(etm, tmp_pat
     assert '<a href="https://t.me/c/1234567890/5/901">[爬山群]</a>' in overview_post
     assert '<a href="https://t.me/c/1234567890/7/902">[桌游群]</a>' in overview_post
     assert "t1 《爬山群》" in request_text(model.requests[2]) and "t2 《桌游群》" in request_text(model.requests[2])
+
+
+def test_image_download_logs_no_bot_token(tmp_path, image, caplog):
+    class Photo(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(image.read_bytes())
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Photo)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}/file/bot123456:SECRET-TOKEN/photos/1.png"
+    bot = SimpleNamespace(get_file=lambda file_id, sender_bot_id=None: SimpleNamespace(file_path=url))
+    caplog.set_level(logging.INFO)
+    try:
+        assert load_image(bot, "id", None).startswith("data:image/jpeg;base64,")
+        server.shutdown()
+        assert load_image(bot, "id", None) is None  # a failed download logs its type only
+    finally:
+        server.server_close()
+
+    assert "SECRET-TOKEN" not in caplog.text
 
 
 def test_restart_mid_day_does_not_post_again(etm, tmp_path, image):

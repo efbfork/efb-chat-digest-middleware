@@ -33,8 +33,11 @@ Rows hold the last edited state of each message, so the summary reads final text
 **Which Telegram chats.** Only chats listed in `chats` (section 8). An empty list means the plugin does nothing.
 Why: posting into a group is visible to everyone in it; each group is switched on deliberately.
 
-**Which messages in those chats.** Only rows whose source chat (`slave_origin_uid`) is a QQ/WeChat *group*
-according to ETM's `slavechatinfo`. Rows from private chats (DMs) and from sources of unknown type are left out.
+**Which messages in those chats.** Rows in both directions: messages from the bridged chat and messages people send
+from Telegram into it (`sent_to` is the QQ/WeChat channel, not ETM). A summary missing one side of a conversation is
+wrong. msglog keeps no Telegram user name, so these rows are labelled `Telegram 用户`. Only rows whose source chat
+(`slave_origin_uid`) is a QQ/WeChat *group* according to ETM's `slavechatinfo`. Rows from private chats (DMs) and
+from sources of unknown type are left out.
 Why: one Telegram forum often holds DM Topics next to group Topics (the largest has 35 group, 144 private and 121
 unknown-type sources). Sending someone's private messages to a model and summarizing them into a group's General
 would leak them. Leaving out unknown types errs on the side of privacy.
@@ -109,7 +112,8 @@ cheaply and only once.
   at most 16×16 = 256 patches of 32 px; with the 1.2 multiplier listed for GPT-5.6 Luna that is **308 tokens**
   at most. GPT-6 Luna's own multiplier is not published; the first real call's `usage` shows it, and section 6
   shows the ceiling holds even at three times this number. The Telegram file URL contains the bot token, so the
-  plugin sends bytes, never the URL, and never logs it.
+  plugin sends bytes, never the URL, and never logs it. It downloads with `urllib`, not `httpx`, because `httpx`
+  logs every request URL at INFO.
 - **Failure:** if an image cannot be fetched or decoded, the row gets `[图片无法读取]` and the summary goes on.
 
 ## 6. Cost ceiling: 50 USD a month, hard stop

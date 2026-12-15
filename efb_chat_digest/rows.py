@@ -7,11 +7,11 @@ import datetime
 import io
 import logging
 import pickle
+import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
-import httpx
 from efb_telegram_master.db import MsgLog, SlaveChatInfo, TopicAssoc, database
 from efb_telegram_master.db_runtime import connection_scope
 from PIL import Image
@@ -55,7 +55,7 @@ def message_link(master_msg_id: str, thread: str | None) -> str | None:
 
 
 def read_day(chat: str, day: datetime.date) -> list[Topic]:
-    """Rows sent to Telegram chat ``chat`` on Beijing day ``day`` from group sources, keyed per Topic."""
+    """Rows of Telegram chat ``chat`` on Beijing day ``day`` from group sources (both directions), keyed per Topic."""
     start, end = day_window(day)
     with connection_scope(database):
         groups = {
@@ -72,7 +72,6 @@ def read_day(chat: str, day: datetime.date) -> list[Topic]:
             .where(
                 MsgLog.time >= start,
                 MsgLog.time < end,
-                MsgLog.sent_to == MASTER,
                 MsgLog.master_msg_id.startswith(f"{chat}."),
                 MsgLog.slave_origin_uid.in_(list(groups)),
             )
@@ -117,7 +116,9 @@ def _body(row: MsgLog, names: dict[str, str]) -> str:
     if getattr(card, "url", None):
         body += f"\n[{getattr(card, 'title', '') or ''}] {card.url}"
     time = row.time.replace(tzinfo=datetime.timezone.utc).astimezone(BEIJING).strftime("%H:%M")
-    return f"{_member_name(row.slave_member_uid, names)}: {time}\n{body}"
+    # A row sent from Telegram into the chat has no Telegram user name in msglog; its member is only "You".
+    name = _member_name(row.slave_member_uid, names) if row.sent_to == MASTER else "Telegram 用户"
+    return f"{name}: {time}\n{body}"
 
 
 def _member_name(uid: str | None, names: dict[str, str]) -> str:
@@ -149,9 +150,9 @@ def load_image(bot_manager, file_id: str, owner: str | None) -> str | None:
     try:
         path = bot_manager.get_file(file_id, sender_bot_id=owner).file_path
         if urlsplit(path).scheme:
-            response = httpx.get(path, timeout=60, follow_redirects=True)
-            response.raise_for_status()
-            data = response.content
+            # urllib, not httpx: httpx logs every request URL at INFO, and this one holds the bot token.
+            with urllib.request.urlopen(path, timeout=60) as response:
+                data = response.read()
         else:
             data = Path(path).read_bytes()
         with Image.open(io.BytesIO(data)) as image:
