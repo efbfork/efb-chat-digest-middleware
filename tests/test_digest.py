@@ -427,7 +427,21 @@ def test_output_caps_grow_with_the_day_and_stop_at_the_maximum(etm, tmp_path, im
     model = FakeModel()
     make_digest(tmp_path, FakeBot(image), model).run_day(DAY)
 
-    assert model.requests[-1]["max_output_tokens"] == 1000  # the overview
+    assert model.requests[-1]["max_output_tokens"] == 1000  # the overview of 2 Topics
+
+
+def test_the_overview_cap_grows_with_the_number_of_topics():
+    bodies = []
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        return reply()(request)
+
+    model = make_model(handler)
+    model.overview("t1 爬山群", 2)
+    model.overview("t1 爬山群", 11)
+
+    assert [body["max_output_tokens"] for body in bodies] == [1000, 3700]  # 400 + 300 per Topic
 
 
 def reply(status="completed", text="总结", output_tokens=3000, reasoning_tokens=2500):
@@ -463,14 +477,14 @@ def make_model(handler, state=None):
 
 def test_reasoning_tokens_are_paid_as_output_tokens():
     state = {}
-    make_model(reply(), state).overview("t1 爬山群")  # 3,000 output tokens, 2,500 of them reasoning
+    make_model(reply(), state).overview("t1 爬山群", 1)  # 3,000 output tokens, 2,500 of them reasoning
 
     assert sum(state["spend"].values()) == pytest.approx((1000 * 0.10 + 3000 * 0.50) / 1e6)
 
 
 def test_a_reply_cut_at_the_cap_is_logged_as_an_error_and_still_used_with_a_note(caplog):
     caplog.set_level(logging.ERROR)
-    answer = make_model(reply(status="incomplete", text="1. 半句话")).overview("t1 爬山群")
+    answer = make_model(reply(status="incomplete", text="1. 半句话")).overview("t1 爬山群", 1)
 
     assert answer == "1. 半句话" + CUT_NOTE
     assert [record.levelno for record in caplog.records] == [logging.ERROR] and "incomplete" in caplog.text
@@ -494,7 +508,7 @@ def test_a_note_cut_at_the_cap_reaches_the_final_call_without_the_reader_facing_
 def test_a_reply_cut_before_any_text_is_an_error(caplog):
     caplog.set_level(logging.ERROR)
     with pytest.raises(ValueError, match="no text"):
-        make_model(reply(status="incomplete", text="")).overview("t1 爬山群")
+        make_model(reply(status="incomplete", text="")).overview("t1 爬山群", 1)
 
     assert "incomplete" in caplog.text
 
@@ -502,8 +516,8 @@ def test_a_reply_cut_before_any_text_is_an_error(caplog):
 def test_a_tally_counts_the_cut_replies_and_reasoning_of_every_call():
     tally = {}
     model = make_model(reply(status="incomplete", text="半句话"))
-    model.overview("t1 爬山群", tally)
-    model.overview("t1 爬山群", tally)
+    model.overview("t1 爬山群", 1, tally)
+    model.overview("t1 爬山群", 1, tally)
 
     assert (tally["calls"], tally["output"], tally["reasoning"], tally["incomplete"]) == (2, 6000, 5000, 2)
 
@@ -519,7 +533,7 @@ def test_a_charged_call_without_usage_counts_in_the_tally_as_incomplete_with_no_
         return reply(text="好")(request)
 
     tally = {}
-    make_model(lost_then_answered).overview("t1 爬山群", tally)
+    make_model(lost_then_answered).overview("t1 爬山群", 1, tally)
 
     assert (tally["calls"], tally["incomplete"], tally["output"]) == (2, 1, 3000)
     assert tally["cost"] > 0.0016  # the lost call is counted at its highest cost on top of the answered one

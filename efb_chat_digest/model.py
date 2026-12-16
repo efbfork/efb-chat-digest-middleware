@@ -22,7 +22,7 @@ TEXT_RATE, IMAGE_TOKENS = 0.7, 216
 WORST_TEXT_RATE, WORST_IMAGE_TOKENS = 1, 308
 # Output caps are totals: reasoning tokens count inside them. A summary gets room by the size of its day.
 SUMMARY_BASE, SUMMARY_PER_ROW, SUMMARY_MAX = 4000, 10, 16000
-NOTE_OUT, OVERVIEW_OUT = 5200, 1000
+NOTE_OUT, OVERVIEW_BASE, OVERVIEW_PER_TOPIC = 5200, 400, 300
 CUT_NOTE = "\n（以上内容因模型输出达到上限而被截断）"
 ATTEMPTS, RETRY_PAUSE = 3, 20
 
@@ -68,6 +68,10 @@ def row_tokens(row: Row, worst: bool = False) -> int:
 
 def summary_cap(rows: list[Row]) -> int:
     return min(SUMMARY_MAX, SUMMARY_BASE + SUMMARY_PER_ROW * len(rows))
+
+
+def overview_cap(topics: int) -> int:
+    return OVERVIEW_BASE + OVERVIEW_PER_TOPIC * topics
 
 
 def split_parts(rows: list[Row]) -> list[list[Row]]:
@@ -139,9 +143,14 @@ class Model:
             tally,
         )
 
-    def overview(self, text: str, tally: dict | None = None) -> str:
+    def overview(self, text: str, topics: int, tally: dict | None = None) -> str:
+        """``topics`` is how many Topic summaries ``text`` holds; the output cap grows with it."""
         return self._call(
-            OVERVIEW, [{"type": "input_text", "text": text}], len(text) + INSTRUCTION_TOKENS, OVERVIEW_OUT, tally
+            OVERVIEW,
+            [{"type": "input_text", "text": text}],
+            len(text) + INSTRUCTION_TOKENS,
+            overview_cap(topics),
+            tally,
         )
 
     @staticmethod

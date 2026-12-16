@@ -112,18 +112,22 @@ switches; saving `state.json` takes a second lock so two threads never write it 
 Each model call gets at most **49,000 input tokens**. Why: the model accepts far more, but very long prompts are
 where models lose detail, and a fixed size keeps each call's cost and worst case predictable.
 
-The output cap (`max_output_tokens`) is a total that includes the model's reasoning tokens, and it follows what the
-call has to write: a Topic summary gets **4,000 + 10 per row of the day, at most 16,000**, a note **5,200**, the
-group overview **1,000**. A first version allowed 1,000 tokens in all, and a busy Topic-day came back with too few
-points; the next one allowed a flat 3,000, sized so that a summary fits one Telegram message, which long summaries
-no longer need to (section 8). Reasoning is on (`medium`, section 11) and spends part of the cap before the first
-word: on the real Topic of 233 rows (cap 6,330) a call took 1,100 to 2,500 output tokens, of which 250 to 1,200
-were reasoning. The prompt asks for one point per subject, no merging of unrelated subjects, the whole day in time
-order, and every point ending with at least two citations; each point stays short.
+The output cap (`max_output_tokens`) is a total that includes the model's reasoning tokens, and it follows what the call
+has to write: a Topic summary gets **4,000 + 10 per row of the day, at most 16,000**, a note **5,200**, the group
+overview **400 + 300 per summarized Topic**. A first version allowed 1,000 tokens in all, and a busy Topic-day came back
+with too few points; the next one allowed a flat 3,000, sized so that a summary fits one Telegram message, which long
+summaries no longer need to (section 8). Reasoning is on (`medium`, section 11) and spends part of the cap before the
+first word: on the real Topic of 233 rows (cap 6,330) a call took 1,100 to 2,500 output tokens, of which 250 to 1,200
+were reasoning. An overview of 2 real Topics took 227 (about 113 per Topic), so a flat 1,000 would have cut the overview
+of a group with 9 or more Topics; hence the cap grows with the Topics it covers. The prompt asks for one point per
+subject, no merging of unrelated subjects, the whole day in time order, and every point ending with at least two
+citations; each point stays short.
 
 If a reply stops at its cap, the API says `status: incomplete` and the text may end mid-sentence. The plugin logs it
 at ERROR (the only level that reaches the journal), uses the text it has and ends it with a line saying that it was
-cut. A cut reply with no text at all fails the call like any other empty reply. It is not retried: a second call
+cut. The exception is a note: a note cut at its cap goes on to the final call without that line, because the line
+is for the reader of the post and a note is not posted; the final call then writes from what the note has. A cut
+reply with no text at all fails the call like any other empty reply. It is not retried: a second call
 with the same cap would cut at the same place and cost the same again.
 
 The plugin counts tokens locally, with two sets of rates. Cutting a day into parts uses the rates measured on
@@ -142,7 +146,8 @@ in each answer's `usage` and are what the budget records.
 
 The busiest Topic-day had 1,951 rows, 239,397 characters and 688 distinct images: about 340,000 tokens at the
 measured rates, so about 8 parts and a final call reading at most about 42,000 tokens of notes. One final call has
-room for about 9 notes at the cap, a little over the worst day (real notes are far shorter), so there is no second merge level.
+room for about 9 notes at the cap, a little over the worst day (real notes are far shorter), so there is no
+second merge level.
 
 The group overview reads the finished Topic summaries of that chat (typically 1,000 to 2,500 tokens each, never more
 than the summary cap; 11 active Topics at 2,500 tokens: 27,500 tokens), which fits in one call. The cost bound in
@@ -170,24 +175,29 @@ cheaply and only once.
 
 ## 6. Cost ceiling: 50 USD a month, hard stop
 
-**Worst case.** Assume every day of a 31-day month is the busiest day seen (16,718 rows, 1.93 M characters,
-7,114 distinct images over 244 Topic-days), at the upper-bound rates (1 token per character, 308 per image, 12 per
-row) and with every answer as long as its cap, reasoning included. The summaries' caps add up to at most
-244 × 4,000 + 10 × 16,718 rows = 1.143 M tokens (the 16,000 maximum only lowers it); notes cap at 5,200 and
-overviews at 1,000. At most 127 notes a day (twice the day's estimate at the measured rates, 3.09 M tokens, over the
-48,700 that fit in a part) and at most 122 overviews (one per two Topics), so 493 calls:
+**Worst case.** Assume every day of a 31-day month is the busiest day seen (16,718 rows, 1.93 M characters, 7,114
+distinct images over 244 Topic-days), at the upper-bound rates (1 token per character, 308 per image, 12 per row) and
+with every answer as long as its cap, reasoning included. The summaries' caps add up to at most 244 × 4,000 + 10 ×
+16,718 rows = 1.143 M tokens (the 16,000 maximum only lowers it); notes cap at 5,200 and overviews at 400 + 300 per
+Topic. At most 127 notes a day (twice the day's estimate at the measured rates, 3.09 M tokens, over the 48,700 that fit
+in a part) and at most 122 overviews (one per two Topics), so 493 calls:
 
 | per day | tokens | USD |
 |---|---:|---:|
 | input: text 1.93 M + images 7,114 × 308 = 2.19 M + row overhead 16,718 × 12 = 0.20 M | 4.32 M | 0.432 |
 | input: instructions 493 × 300 = 0.148 M, notes read 127 × 5,200 = 0.660 M, summaries read 1.143 M | 1.951 M | 0.195 |
-| output: summaries 1.143 M, notes 127 × 5,200 = 0.660 M, overviews 122 × 1,000 = 0.122 M | 1.925 M | 0.963 |
+| output: summaries 1.143 M, notes 127 × 5,200 = 0.660 M, overviews 122 × 400 + 244 × 300 = 0.122 M | 1.925 M | 0.963 |
 | total | | 1.590 |
 
-At GPT-6 Luna prices (0.10 USD per 1 M input, 0.01 cached, 0.50 output; reasoning is output and sits inside every
-cap, so it is counted) that is about **49.3 USD a month**, 1.590 × 31, under the 50 USD limit. (A note cap of 2,000 gave 42.7 USD but
-ran out at medium reasoning on real data (cut at 4,000 as well; 6,000 completed, but would give 52 USD with the
-overview at 1,500, so the note cap is 5,200 and the overview cap 1,000); earlier caps gave 33 USD with a flat 3,000 / 1,500 / 1,000, 19 USD with 1,000 / 400 / 600, and 12.60 USD on the real 30 days; a flat
+The overview line: at most 122 overviews and 244 Topics a day, so 122 × 400 + 244 × 300 = 48,800 + 73,200 = 122,000
+tokens, the same as 122 × 1,000 with a flat cap. A group with more Topics per overview has fewer overviews, so this
+is the highest it gets.
+
+At GPT-6 Luna prices (0.10 USD per 1 M input, 0.01 cached, 0.50 output; reasoning is output and sits inside every cap,
+so it is counted) that is about **49.3 USD a month**, 1.590 × 31, under the 50 USD limit. (A note cap of 2,000 gave 42.7
+USD but ran out at medium reasoning on real data (cut at 4,000 as well; 6,000 completed, but would give 52 USD with a
+flat overview cap of 1,500, so the note cap is 5,200 and the overviews' total is held to 122,000 tokens); earlier caps
+gave 33 USD with a flat 3,000 / 1,500 / 1,000, 19 USD with 1,000 / 400 / 600, and 12.60 USD on the real 30 days; a flat
 6,000 / 2,000 / 1,500 would give 48.6 and a flat 8,000 / 3,000 / 2,000 would give 61, over the limit.) In normal use the
 ceiling is far away: the real Topic of 233 rows cost about 0.005 USD a day with reasoning on.
 
@@ -336,6 +346,10 @@ dry_run: false                  # true: record the messages in history.jsonl ins
 web_port: 8765                  # history page on 127.0.0.1; null = off
 ```
 
+The default `reasoning_effort: medium` rests on three things: reasoning was asked for, the cost bound does not depend
+on the level (reasoning sits inside every output cap, section 6), and with the current prompt `medium` kept 30 to 56
+citations per Topic-day in real runs.
+
 Enable it with `chat.digest` under `middlewares:` in the profile's `config.yaml`. `dry_run` exists so the output
 can be checked on real chats before anything is posted; a dry run records spend and its messages (marked dry run)
 in the history, but nothing as posted in `state.json`, and its group overview has no links to Topic summaries since
@@ -354,12 +368,12 @@ Measured as non-blank lines that are not comments, docstrings included:
 | file | holds | lines |
 |---|---|---:|
 | `__init__.py` | config, thread, schedule, state, rendering, sending, overview, `/digest` command, switches | 341 |
-| `model.py` | parts, model calls, budget | 217 |
+| `model.py` | parts, model calls, budget | 233 |
 | `rows.py` | reading rows, Topic resolution, aggregates, link cards, images: fetch, dedup, resize | 150 |
 | `web.py` | web page | 112 |
 | `history.py` | history file and its reader | 29 |
-| **plugin code** (806 without docstrings) | | **849** |
-| tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge) | | 709 |
+| **plugin code** (819 without docstrings) | | **865** |
+| tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge) | | 728 |
 | README (install, enable, dry run, web page) | | 109 |
 
 Proposed, not built:

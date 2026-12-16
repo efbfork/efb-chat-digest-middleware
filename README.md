@@ -59,8 +59,8 @@ Some OpenAI-compatible gateways reject the `reasoning` field (HTTP 400, for exam
 supported by this Codex model"). For those, set `reasoning_effort: null`; the request then has no `reasoning` field.
 
 Reasoning tokens count inside the output cap: a Topic summary may use 4,000 tokens plus 10 per row of the day (at most
-16,000), a note 5,200, the overview 1,000. A reply that stops at its cap is logged as an error and posted with a line
-saying it was cut (a note cut at its cap is passed on to the final call without that line).
+16,000), a note 5,200, the overview 400 plus 300 per Topic it covers. A reply that stops at its cap is logged as an
+error and posted with a line saying it was cut (a note cut at its cap is passed on to the final call without that line).
 
 Some gateways also ignore `max_output_tokens`, so a call can produce more output than the cap. The monthly limit does
 not rely on the cap: every call is priced from the `usage` in the response, and a response without `usage` is counted
@@ -86,11 +86,11 @@ An ETM admin (a user in ETM's `admins`) types in a Telegram group the bot is in:
 - `/digest off` does the reverse: in a Topic it leaves out that Topic, even if the whole group is on; in General it
   switches the whole group off and forgets the choices made in its Topics.
 
-The bot answers in place. `on` also summarizes the previous Beijing day right away for what was switched on; the
-answer says how many Topics that is, or why nothing comes (10 messages or fewer, or a Topic that holds a private chat,
-which is never summarized, or no `api_key`). Summaries already posted are not posted again, by `on` or by the daily
-run. After that, each day's summary is posted at `run_at`; if EFB starts after `run_at` and yesterday has not been
-summarized yet, it starts a minute after EFB does.
+The bot answers in place. `on` also summarizes the previous Beijing day right away for what was switched on; the answer
+says how many Topics that is, or why nothing comes (10 messages or fewer, or a Topic that holds a private chat, which is
+never summarized, or no `api_key`, or the month's budget is used up). Summaries already posted are not posted again, by
+`on` or by the daily run. After that, each day's summary is posted at `run_at`; if EFB starts after `run_at` and
+yesterday has not been summarized yet, it starts a minute after EFB does.
 
 The command is never forwarded to the bridged QQ/WeChat chat. Messages from other users are left to ETM, which ignores
 them. The switches are kept in `state.json` and survive restarts.
@@ -107,19 +107,19 @@ EFB.
 ## Web page
 
 While EFB runs, `http://127.0.0.1:8765/` lists the days that have summaries, newest first. A day shows each chat's
-overview and Topic summaries as they were posted, with a link to the Telegram message, and a "dry run" badge on
-messages that were never sent. Under each title is one line of what its model calls used: number of calls, tokens in
-(and how many were cached), tokens out (and how many of them were reasoning), cost in USD, and "incomplete" if a reply
-was cut at the output cap; summaries made before this was kept show no line. The top line shows this month's spending
-against `monthly_budget_usd`, the last day worked on and whether it is done, and what is switched on (per chat: the
-whole group except some Topics, or single Topics). `?q=text` (the search box) keeps only the summaries that contain
-the text.
+overview and Topic summaries as they were posted, with a link to the Telegram message, and a "dry run" badge on messages
+that were never sent. Under each title is one line of what its model calls used: number of calls, tokens in (and how
+many were cached), tokens out (and how many of them were reasoning), cost in USD, and "incomplete" if a reply was cut at
+the output cap or a call was charged but left no usage; summaries made before this was kept show no line. The top line
+shows this month's spending against `monthly_budget_usd`, the last day worked on and whether it is done, and what is
+switched on (per chat: the whole group except some Topics, or single Topics). `?q=text` (the search box) keeps only the
+summaries that contain the text.
 
 - It is read-only, has no login, and listens on 127.0.0.1 only; there is no option to listen elsewhere. Requests whose
   `Host` is not `127.0.0.1` or `localhost` are refused. Anyone who can open a local port on the machine can read the
   summaries. On a remote host, reach it with `ssh -L 8765:127.0.0.1:8765 <host>`.
-- It starts with EFB even when the plugin has no `api_key`. If the port is taken, a warning is logged and
-  the plugin runs without the page. Set `web_port: null` to turn it off.
+- It starts with EFB even when the plugin has no `api_key`. If the port is taken or is not a port number, a
+  warning is logged and the plugin runs without the page. Set `web_port: null` to turn it off.
 - It shows only what the plugin has produced since `history.jsonl` exists; earlier days are empty. If a day is run
   again, the page shows the latest result for each Topic.
 

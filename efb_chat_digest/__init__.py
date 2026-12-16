@@ -284,7 +284,7 @@ class Digest:
         )
         usage: dict = {}
         try:
-            answer = self.model.overview(text, usage)
+            answer = self.model.overview(text, len(done), usage)
         except BudgetExceeded:
             raise
         except Exception:
