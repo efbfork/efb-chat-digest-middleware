@@ -247,13 +247,30 @@ Topic-day, at a size where screenshot text and meme captions can be read, whethe
 ## 6. Cost target: 50 USD a month, no automatic stop
 
 **Cost estimate.** The earlier worst-case bound (about 49.65 USD a month) was built on output limits, which are
-gone: every answer was counted at its limit, reasoning included. With no limit, output is what the model writes, and the
-estimate rests on the measured replies in section 4 instead (to be redone). Input is unchanged: a day is cut into
-parts of at most 49,000 tokens, so a Topic-day of 2k or 2k + 1 parts has at most 3k notes, and a busy day has at most 189.
-At GPT-6 Luna prices (0.10 USD per 1 M input, 0.01 cached, 0.50 output; reasoning is output) the real Topic of 233
-rows cost about 0.005 USD a day with reasoning on. The note count and that cost were measured with pictures at
-512 px and `detail: low` (216 tokens each); pictures are now sent larger and animations are read too (section 5), so
-both are to be redone.
+gone: every answer was counted at its limit, reasoning included. With no limit, output is what the model writes, so the
+estimate rests on measured runs. Input is bounded: a day is cut into parts of at most 49,000 tokens, so a Topic-day of
+2k or 2k + 1 parts has at most 3k notes, and a busy day has at most 189.
+
+**Measured, with pictures at 768 px and `detail: high`.** Prices as above (0.10 USD per 1 M input, 0.50 output;
+reasoning is output); the cost is the `usage` the plugin recorded.
+- Four chats are switched on: one Topic of one group and three whole groups. Over the 30 Beijing days to 2026-12-15 they
+  had 308 Topic-days over 10 rows (35,921 rows) and 74 group overviews. The mean day was 1,197 rows over 10.3 Topic-days;
+  the busiest, 2026-11-23, 1,971 rows over 13.
+- A Topic-day costs about 5.4e-5 USD per row (single-call Topic-days: 465 rows, 0.0252 USD); the merged Topic-day of 436
+  rows cost 5.0e-5 per row (0.0216 USD, 4 calls). Per Topic-day the range was 3.2e-5 to 1.0e-4 per row, high for small
+  ones (17 rows: 0.0017 USD). A group overview cost 0.00028 USD. Output, reasoning included, varies most from run
+  to run: a prediction from the input size alone was 20% high for one day (0.0239 against 0.0198 USD recorded), within
+  0.73 to 1.45 times per Topic-day.
+- **Month for these four chats: about 2 USD** (35,921 rows at 5.4e-5 plus 74 overviews at 0.0003); about 1.4 USD by the
+  size-based prediction and 3.6 USD at 1.0e-4 per row, the highest seen. A mean day is about 0.065 USD, the busiest
+  day about 0.11 (at most 0.20). The 50 USD target is more than ten times the high figure.
+- Pictures raise input, not cost in proportion: against the 512 px, `detail: low` setting (216 tokens each), the same
+  Topic-day sent about 19 to 20% more input tokens where pictures dominate and 80% more on a 13-row Topic-day with
+  8 pictures; cost changed by -13% to +19% (one sample per version, inside run-to-run noise). Pictures were about 39% of
+  the row tokens of the 436-row Topic-day.
+- Grouping by subject in the merge adds no call, only instructions. A link card adds its title and description to the
+  input: in the sample only the merged Topic-day had links with a readable page (2 cards). The grouped text was
+  shorter (12 points against 48) and dropped some small subjects.
 
 **No automatic stop.** The 50 USD is the target, not a limit the plugin enforces: it keeps
 summarizing when a month's spend passes it, and `monthly_budget_usd` is no longer a setting (a config file that still

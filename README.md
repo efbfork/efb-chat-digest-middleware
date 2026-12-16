@@ -16,6 +16,8 @@ Topic's summary. Everything is off until an ETM admin types `/digest on` (see [S
   only (no loopback or private network, also after a redirect), with short timeouts, the first 256 KB, no cookies.
 - Calls an OpenAI-compatible Responses API (`POST <base_url>/responses`) with `httpx`; no OpenAI SDK.
 - Adds up what each call cost (from the `usage` the API returns) per month; it does not stop at any amount.
+- Cost measured on four switched-on chats (about 36,000 rows a month): about 2 USD a month, at most about 4
+  (details in the design notes, section 6).
 - Remembers what it posted in `state.json`, so a restart never posts the same summary twice.
 - Keeps every summary it produced in `history.jsonl` and shows them on a local web page.
 
