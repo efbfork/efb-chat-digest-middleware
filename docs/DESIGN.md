@@ -67,28 +67,30 @@ taken out of the text, and an aggregated message that held nothing else is left 
 model never sees those pictures, and with the marker or the URL in its input it wrote about them anyway ("附带图片链接但
 图片未能加载"). The marker came 2 to 27 times a day in each switched-on chat; the failed downloads are left as they are.
 
-**Shared links.** A URL in a message that is nothing but URLs gets its page's title and description on the next line,
-as `[网页标题：…；简介：…]` (`og:title` or `<title>`, cut at 80 characters; `og:description` or `description`, at 150).
-Why: in the 30 days of the switched-on chats (309 Topic-days, 2,279 URLs), share cards already carry a title (715),
-the wiki bot names its page before the link (247) and most other URLs sit in a sentence, but 101 distinct URLs were sent
-alone, and a summary could only say "有人分享'应答专'相关网页". A plain fetch described 50 of 99 of those; readers for
-bilibili's API and MediaWiki's `api.php` would have added 2, so there are none. The prompt says the line is what the plugin
-fetched, to say what was shared, and never to claim the page was read. Each distinct URL (without `#…`) is fetched
-once per Topic-day, before the day is cut into parts, one after another. A page adds nothing if it cannot be read.
+**Shared links.** A URL in a message that is nothing but URLs gets its page's title and description on the next line, as
+`[网页标题：…；简介：…]` (`og:title` or `<title>`, cut at 80 characters; `og:description` or `description`, at 150). Why: in the
+30 days of the switched-on chats (309 Topic-days, 2,279 URLs), share cards already carry a title (715), the wiki bot
+names its page before the link (247) and most other URLs sit in a sentence, but 101 distinct URLs were sent alone, and a
+summary could only say "有人分享'应答专'相关网页". A plain fetch described 50 of 99 of those; readers for bilibili's API and
+MediaWiki's `api.php` would have added 2, so there are none. The prompt says the line is what the plugin fetched, to say
+what was shared, and never to claim the page was read. Each distinct URL (without `#…`) is fetched once per Topic-day,
+before the day is cut into parts, one after another. A page adds nothing if it cannot be read.
 
 - Safety: a link in a chat may point at this host's own services (the local Bot API, whose URLs hold the bot token;
   the web page of section 10) or its private network. So: `http`/`https` only; every address the name resolves to
-  must be global (no loopback, private, link-local or shared 100.64/10 address), checked again on each redirect (at
-  most 3), and the connection goes to the address that was checked, so a second DNS answer cannot move it; no proxy,
-  no cookies, a fixed user agent; the URL is never logged.
-- Limits: 5 s for any one socket operation and 10 s for a page with its redirects (name lookups aside), the first
-  256 KB, status 200 and `text/html` only (anything else is dropped after the headers). Measured from the production host on the bare URLs
-  of 30 days: 1.3 s a page on average, 89 KB read; a title was found in the first 256 KB except where a script sets it.
-- Not fetched: bilibili (`bilibili.com`, `b23.tv`, `bili2233.cn`), which answered 412 from the production host on
-  first contact and is not retried; hosts whose page is a login or bot wall or a generic name (Xiaohongshu, Weibo,
-  Taobao short links, Zhihu, Baidu Baike and others listed in `rows.py`); NetEase's audio links; and any URL whose query
-  looks like a credential (a parameter named like token, key, sign, auth, ticket, session, code or address, or a value of
-  16 or more mixed letters and digits), because opening it may act for the person who shared it.
+  must be global (no loopback, private, link-local or shared 100.64/10 address, and no IPv6 address that carries an
+  IPv4 one for a gateway to forward: NAT64, 6to4, IPv4-compatible), checked again on each redirect (at most 3), and the
+  connection goes to the address that was checked, so a second DNS answer cannot move it; no proxy, no cookies, a fixed
+  user agent; the URL is never logged.
+- Limits: 5 s for any one socket operation; 10 s for a page with its redirects (name lookups aside), after which the
+  connection is shut however slowly the server keeps sending; the first 256 KB; status 200 and `text/html` only
+  (anything else is dropped after the headers). Measured from the production host on the bare URLs of 30 days: 1.3 s a
+  page on average, 89 KB read; a title was found in the first 256 KB except where a script sets it.
+- Not fetched: bilibili (`bilibili.com`, `b23.tv`, `bili2233.cn`), which answered 412 from the production host on first
+  contact and is not retried; hosts whose page is a login or bot wall or a generic name (Xiaohongshu, Weibo, Taobao
+  short links, Zhihu, Baidu Baike and others listed in `rows.py`); NetEase's audio links; and any URL whose query looks
+  like a credential (a parameter named like token, key, sign, auth, ticket, session, code or address, or a value of 16
+  or more mixed letters and digits), because opening it may act for the person who shared it.
 
 **Not read.** The plugin's own summaries are sent outside `msglog`, so they never come back as chat the next day.
 A Topic-day with 10 rows or fewer gets no summary, the same cut-off the reference bot uses for groups: a summary of two
@@ -179,8 +181,8 @@ in each answer's `usage` and are what the month's spend records.
   paragraph in that call's prompt, with no extra call; a separate call that regroups the notes cost 2.5 times as much,
   still split one subject and lost the descriptive link labels. A single-call day is not grouped.
 - The final call is also told to label each citation with a few words on what it cites. With the reference's
-  `[引用1](m12)` wording it labelled every citation "引用N" in 2 of the 3 runs with the paragraph above on a real 436-row day
-  (90 of 90 in one); with this wording, 0 of 138 in 2 runs.
+  `[引用1](m12)` wording it labelled every citation "引用N" in 2 of the 3 runs with the paragraph above on a real 436-row
+  day (90 of 90 in one); with this wording, 0 of 138 in 2 runs.
 
 In the 30 days before this was written the most parts of one Topic-day was 10 (2,404 rows, 1,812 images), the densest
 part held 500 rows of short messages (742 when cut at the limit), and a busy day of all chats had 43 to 54 notes. Of the
@@ -416,11 +418,11 @@ Measured as non-blank lines that are not comments, docstrings included:
 |---|---|---:|
 | `__init__.py` | config, thread, schedule, state, rendering, sending, overview, `/digest` command, switches | 335 |
 | `model.py` | parts, model calls, spend | 222 |
-| `rows.py` | reading rows, Topic resolution, aggregates, link cards, pictures: fetch, frame, dedup, resize; shared links | 350 |
+| `rows.py` | reading rows, Topic resolution, aggregates, link cards, pictures: fetch, frame, dedup, resize; shared links | 365 |
 | `web.py` | web page | 110 |
 | `history.py` | history file and its reader | 29 |
-| **plugin code** (980 without docstrings) | | **1,046** |
-| tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge, a local web server for links) | | 881 |
+| **plugin code** (995 without docstrings) | | **1,061** |
+| tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge, a local web server for links) | | 898 |
 | README (install, enable, dry run, web page) | | 110 |
 
 Proposed, not built:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import datetime
 import hashlib
 import http.client
@@ -16,6 +17,7 @@ import ssl
 import string
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.request
 from dataclasses import dataclass, field
@@ -53,6 +55,8 @@ SECRET_VALUE = re.compile(r"(?=[\w-]*\d)(?=[\w-]*[A-Za-z])[\w-]{16,}", re.ASCII)
 LINK_TIMEOUT, LINK_DEADLINE = 5, 10  # seconds for one socket operation, and for one page with its redirects
 LINK_BYTES, REDIRECTS = 256 * 1024, 3
 USER_AGENT = "Mozilla/5.0 (compatible; link-preview)"
+# IPv6 ranges that carry an IPv4 address a gateway may forward to (NAT64, IPv4-compatible, 6to4), private ones too.
+EMBEDDED_IPV4 = [ipaddress.ip_network(net) for net in ("64:ff9b::/96", "64:ff9b:1::/48", "::/96", "2002::/16")]
 
 
 @dataclass
@@ -307,16 +311,16 @@ def read_links(rows: list[Row]) -> None:
 def _describe(url: str) -> str | None:
     """The title and description of the page at ``url`` as "[网页标题：…；简介：…]", or None. The URL is never
     logged: a link shared in a chat may be private."""
-    parts = urlsplit(url)
-    host, path = parts.hostname or "", parts.path or "/"
-    for entry in LEAVE_ALONE:
-        skip_host, _, skip_path = entry.partition("/")
-        if (host == skip_host or host.endswith("." + skip_host)) and path.startswith("/" + skip_path):
-            return None
-    if any(SECRET_NAME.search(name) or SECRET_VALUE.fullmatch(value) for name, value in parse_qsl(parts.query)):
-        return None
     head = _Head()
     try:
+        parts = urlsplit(url)  # raises on a malformed address such as "http://[foo"
+        host, path = parts.hostname or "", parts.path or "/"
+        for entry in LEAVE_ALONE:
+            skip_host, _, skip_path = entry.partition("/")
+            if (host == skip_host or host.endswith("." + skip_host)) and path.startswith("/" + skip_path):
+                return None
+        if any(SECRET_NAME.search(name) or SECRET_VALUE.fullmatch(value) for name, value in parse_qsl(parts.query)):
+            return None
         page = _fetch_page(url)
         if page is None:
             return None
@@ -347,9 +351,14 @@ def _fetch_page(url: str) -> str | None:
             return None
         port = parts.port or (443 if parts.scheme == "https" else 80)
         addresses = [info[4][0] for info in socket.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)]
-        if not all(ipaddress.ip_address(address).is_global for address in addresses):
+        if not all(_is_public(address) for address in addresses):
             return None
         sock = socket.create_connection((addresses[0], port), timeout=wait())
+        # At the deadline the connection is shut, so a server that sends its handshake or headers a byte at a time,
+        # each within LINK_TIMEOUT, is still cut. The copy of the socket stays valid after TLS takes the original.
+        cut = sock.dup()
+        timer = threading.Timer(max(0.0, deadline - time.monotonic()), _shut, (cut,))
+        timer.start()
         try:
             if parts.scheme == "https":
                 sock = ssl.create_default_context().wrap_socket(sock, server_hostname=parts.hostname)
@@ -381,8 +390,21 @@ def _fetch_page(url: str) -> str | None:
             except LookupError:
                 return data.decode("utf-8", "replace")
         finally:
+            timer.cancel()
+            timer.join()
+            cut.close()
             sock.close()
     return None
+
+
+def _is_public(address: str) -> bool:
+    ip = ipaddress.ip_address(address)
+    return ip.is_global and not (ip.version == 6 and any(ip in net for net in EMBEDDED_IPV4))
+
+
+def _shut(sock: socket.socket) -> None:
+    with contextlib.suppress(OSError):  # the connection may already be gone
+        sock.shutdown(socket.SHUT_RDWR)
 
 
 class _Head(HTMLParser):

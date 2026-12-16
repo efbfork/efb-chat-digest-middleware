@@ -446,6 +446,13 @@ def site(monkeypatch):
             try:
                 if self.path == "/slow":
                     time.sleep(3)
+                if self.path == "/headers":  # each header line well within one socket operation's wait
+                    self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n")
+                    for number in range(40):
+                        self.wfile.write(b"X-%d: a\r\n" % number)
+                        time.sleep(0.1)
+                    self.wfile.write(b"\r\n" + PAGE.encode())
+                    return
                 if self.path == "/away":
                     self.send_response(302)
                     self.send_header("Location", f"http://127.0.0.1:{server.server_port}/page")
@@ -474,7 +481,12 @@ def site(monkeypatch):
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     resolve, connect, connected = socket.getaddrinfo, socket.create_connection, []
-    names = {"site.example": [PUBLIC], "inside.example": ["10.0.0.1"], "mixed.example": [PUBLIC, "10.0.0.1"]}
+    names = {
+        "site.example": [PUBLIC],
+        "inside.example": ["10.0.0.1"],
+        "mixed.example": [PUBLIC, "10.0.0.1"],
+        "nat64.example": ["64:ff9b::a00:1"],  # 10.0.0.1 through a NAT64 gateway
+    }
 
     def getaddrinfo(host, port, *args, **kwargs):
         if host not in names:
@@ -517,6 +529,7 @@ def test_a_link_to_a_private_address_or_redirected_to_one_is_not_fetched(site):
         f"http://127.0.0.1:{site.port}/page",
         "http://inside.example/page",
         "http://mixed.example/page",  # one of its addresses is private
+        "http://nat64.example/page",
         "http://site.example/away",  # redirects to this host's loopback
     ]
     topic = [Row(f"m{n}", None, f"Bob: 00:0{n}\n{url}") for n, url in enumerate(urls)]
@@ -528,13 +541,20 @@ def test_a_link_to_a_private_address_or_redirected_to_one_is_not_fetched(site):
 
 def test_a_page_is_read_only_up_to_its_size_and_time_limits(site, monkeypatch):
     monkeypatch.setattr(rows, "LINK_DEADLINE", 1)
-    paths = ["/big", "/drip", "/slow", "/page"]
+    paths = ["/big", "/drip", "/slow", "/headers", "/page"]
     topic = [Row(f"m{n}", None, f"Bob: 00:0{n}\nhttp://site.example{path}") for n, path in enumerate(paths)]
     started = time.monotonic()
     read_links(topic)
 
-    assert ["网页标题" in row.text for row in topic] == [False, False, False, True]
-    assert time.monotonic() - started < 4  # two pages that would take 3 s each are cut at 1 s
+    assert ["网页标题" in row.text for row in topic] == [False, False, False, False, True]
+    assert time.monotonic() - started < 5  # three pages that would take 3 to 4 s each are cut at 1 s
+
+
+def test_a_malformed_link_is_left_as_it_is():
+    topic = [Row("m0", None, "Bob: 00:00\nhttp://[foo")]
+    read_links(topic)
+
+    assert topic[0].text == "Bob: 00:00\nhttp://[foo"
 
 
 def test_restart_mid_day_does_not_post_again(etm, tmp_path, image):
