@@ -112,22 +112,26 @@ Each model call gets at most **49,000 input tokens**. Why: the model accepts far
 where models lose detail, and a fixed size keeps each call's cost and worst case predictable.
 
 The output cap (`max_output_tokens`) is a total that includes the model's reasoning tokens, and it follows what the call
-has to write: a Topic summary gets **3,500 + 12 per row of the day**, a note **600 + 0.22 per token of its part**
-(counted at the measured rates below; about 11,000 for a full part), both **at most 16,000**, and the group overview
-**400 + 300 per summarized Topic**. A first version allowed 1,000 tokens in all, and a busy Topic-day came back with too
-few points; the next one allowed a flat 3,000, sized so that a summary fits one Telegram message, which long summaries
-no longer need to (section 8). Reasoning is on (`medium`, section 11) and spends part of the cap before the first word:
-on the real Topic of 233 rows (then capped at 6,330) a call took 1,100 to 2,500 output tokens, of which 250 to 1,200
-were reasoning. An overview of 2 real Topics took 227 (about 113 per Topic), so a flat 1,000 would have cut the overview
-of a group with 9 or more Topics; hence the cap grows with the Topics it covers. Notes had a flat 5,200 until five busy
-real days of one Topic, run as one day of 2,586 rows, cut 3 of 11 notes of about 230 rows (1,900 to 2,900 of it
-reasoning) and all 3 notes of parts of 750 to 890 rows; given room, notes of these parts used up to 8,097 (3,431
+has to write: a Topic summary gets **3,500 + 4 per row + 0.05 per token of the day**, a note **600 + 0.22 per token of
+its part** (counted at the measured rates below; about 11,000 for a full part), both **at most 16,000**, and the group
+overview **400 + 300 per summarized Topic**. A first version allowed 1,000 tokens in all, and a busy Topic-day came back
+with too few points; the next one allowed a flat 3,000, sized so that a summary fits one Telegram message, which long
+summaries no longer need to (section 8). Reasoning is on (`medium`, section 11) and spends part of the cap before the
+first word: on the real Topic of 233 rows (then capped at 6,330) a call took 1,100 to 2,500 output tokens, of which 250
+to 1,200 were reasoning. An overview of 2 real Topics took 227 (about 113 per Topic), so a flat 1,000 would have cut the
+overview of a group with 9 or more Topics; hence the cap grows with the Topics it covers. Notes had a flat 5,200 until
+five busy real days of one Topic, run as one day of 2,586 rows, cut 3 of 11 notes of about 230 rows (1,900 to 2,900 of
+it reasoning) and all 3 notes of parts of 750 to 890 rows; given room, notes of these parts used up to 8,097 (3,431
 reasoning), and one of 211 rows was cut at 8,330 (2,000 + 30 per row). The same part needed 6,246 in one run and more
 than 8,330 in another, while parts of 3 to 4 times the rows needed no more than 9,936: a note's length follows its
 content, so its room grows with the part's tokens. The cost bound (section 6) multiplies a note's base by up to 127
 notes a day, but its per-token part only by the day's tokens, so the base stays small. A summary in one call needs less:
 on real Topic-days of 49 to 238 rows it used 1,327 to 3,538 (153 rows, 1,974 of it reasoning; the 49-row day once used
-3,221, 2,443 of it reasoning), which is what its base is for. The prompt asks for one point per subject, no merging of
+3,221, 2,443 of it reasoning), which is what its base is for. A summary written from notes needs more than one call on
+the same rows, and its need follows what the notes hold, which is the day's text more than its row count: with 12 per
+row and nothing per token, a two-part day of 49 long rows (68,467 tokens) got 4,088, and its final call then used 5,496
+(three parts of 71 such rows: 6,483 against 4,352). Rows still count, because every point cites them. The per-row and
+per-token terms are both bounded by the day (section 6). The prompt asks for one point per subject, no merging of
 unrelated subjects, the whole day in time order, and every point ending with at least two citations; each point stays
 short.
 
@@ -149,16 +153,22 @@ worst-case cost and wrong for sizing a call. It does not call a token-counting e
 in each answer's `usage` and are what the month's spend records.
 
 - A Topic-day that fits in one call is summarized in one call.
-- Otherwise rows are cut, in time order, into parts of up to 49,000 tokens. Each part gets a note call (at most
-  600 output tokens + 0.22 per token of the part) that lists every discussion, with times and message keys. A final
-  call reads all notes and writes the summary. Notes keep the times so a later correction wins over an earlier
+- Otherwise rows are cut, in time order, into as few parts of up to 49,000 tokens as fit, as even as they can be: the
+  plugin uses the smallest part size that needs no more parts. Cut at the limit instead, the last part could hold a
+  single row, and its note, sized by its tokens, got less room than reasoning alone takes. Each part gets a note call
+  (at most 600 output tokens + 0.22 per token of the part) that lists every discussion, with times and message keys. A
+  final call reads all notes and writes the summary. Notes keep the times so a later correction wins over an earlier
   statement.
 
 In the 30 days before this was written the most parts of one Topic-day was 10 (2,404 rows, 1,812 images), the densest
-part held 742 rows of short messages, and a busy day of all chats had 43 to 54 notes. A note's text is shorter than
-its cap, which also holds its reasoning: run as one day of 11 parts, the five busy days above gave notes of 2,200 to
-5,000 tokens of text (up to 7,700 for parts of 750 to 890 rows), and the final call read 36,635 to 38,333 tokens of
-notes and wrote 6,064 to 12,497 of its 16,000 in three runs. That fits one call, so there is no second merge level.
+part held 500 rows of short messages (742 when cut at the limit), and a busy day of all chats had 43 to 54 notes. Of the
+502 Topic-days that took more than one part, cut at the limit, the shortest part held 239 tokens (one row); cut evenly,
+24,382, which gives its note about 5,960. Run with the real model, the tail parts of four real Topic-days (1, 9, 9 and
+22 rows cut at the limit; cut evenly, parts of 24,504 to 28,045 tokens) gave notes of 2,819 to 5,939 of caps 5,990 to
+6,769, all complete. A note's text is shorter than its cap, which also holds its reasoning: run as one day of 11 parts,
+the five busy days above gave notes of 2,200 to 5,000 tokens of text (up to 7,700 for parts of 750 to 890 rows), and the
+final call read 36,635 to 38,333 tokens of notes and wrote 6,064 to 12,497 of its 16,000 in three runs. That fits one
+call, so there is no second merge level.
 
 The group overview reads the finished Topic summaries of that chat (typically 1,000 to 2,500 tokens each, never more
 than the summary cap; 11 active Topics at 2,500 tokens: 27,500 tokens), which fits in one call. The cost bound in
@@ -188,30 +198,32 @@ cheaply and only once.
 
 **Worst case.** Assume every day of a 31-day month is the busiest day seen (16,718 rows, 1.93 M characters, 7,114
 distinct images over 244 Topic-days), at the upper-bound rates (1 token per character, 308 per image, 12 per row) and
-with every answer as long as its cap, reasoning included. The summaries' caps add up to at most 244 × 3,500 + 12 ×
-16,718 rows = 1.055 M tokens and the notes' caps to at most 127 × 600 + 0.22 × 3.09 M = 0.756 M (a row is in one note at
-most, and the day has 3.09 M tokens at the measured rates; the 16,000 maximum only lowers both); overviews cap at 400 +
-300 per Topic. At most 127 notes a day (twice the day's estimate at the measured rates, 3.09 M tokens, over the 48,700
-that fit in a part) and at most 122 overviews (one per two Topics), so 493 calls:
+with every answer as long as its cap, reasoning included. The summaries' caps add up to at most 244 × 3,500 + 4 × 16,718
+rows + 0.05 × 3.09 M tokens = 0.854 + 0.067 + 0.155 = 1.075 M tokens and the notes' caps to at most 127 × 600 + 0.22 ×
+3.09 M = 0.756 M (a row is in one summary and one note at most, and the day has 3.09 M tokens at the measured rates; the
+16,000 maximum only lowers both); overviews cap at 400 + 300 per Topic. At most 127 notes a day (twice the day's
+estimate at the measured rates, 3.09 M tokens, over the 48,700 that fit in a part; cutting a day evenly makes no more
+parts than cutting at the limit) and at most 122 overviews (one per two Topics), so 493 calls:
 
 | per day | tokens | USD |
 |---|---:|---:|
 | input: text 1.93 M + images 7,114 × 308 = 2.19 M + row overhead 16,718 × 12 = 0.20 M | 4.32 M | 0.4320 |
-| input: instructions 493 × 300 = 0.148 M, notes read 0.756 M, summaries read 1.055 M | 1.959 M | 0.1959 |
-| output: summaries 1.055 M, notes 0.756 M, overviews 122 × 400 + 244 × 300 = 0.122 M | 1.933 M | 0.9663 |
-| total | | 1.5942 |
+| input: instructions 493 × 300 = 0.148 M, notes read 0.756 M, summaries read 1.075 M | 1.979 M | 0.1979 |
+| output: summaries 1.075 M, notes 0.756 M, overviews 122 × 400 + 244 × 300 = 0.122 M | 1.953 M | 0.9767 |
+| total | | 1.6066 |
 
 The overview line: at most 122 overviews and 244 Topics a day, so 122 × 400 + 244 × 300 = 48,800 + 73,200 = 122,000
 tokens, the same as 122 × 1,000 with a flat cap. A group with more Topics per overview has fewer overviews, so this
 is the highest it gets.
 
 At GPT-6 Luna prices (0.10 USD per 1 M input, 0.01 cached, 0.50 output; reasoning is output and sits inside every cap,
-so it is counted) that is about **49.4 USD a month** (1.5942 × 31 = 49.42), under the 50 USD target. (Notes at 4,000 + 20
-per row with summaries at 2,500 + 20 gave 49.0 USD but left a summary of 49 real rows 259 tokens under its cap, and
-notes at 2,000 + 30 per row cost the same as now but cut a note (section 4); a flat note cap of 5,200 with summaries at
-4,000 + 10 per row gave 49.3 USD but cut notes of busy parts (section 4); a note cap of 2,000 gave 42.7 USD but ran out
-at medium reasoning on real data, and a flat 6,000 would give 52 USD with a flat overview cap of 1,500, so the
-overviews' total is held to 122,000 tokens; earlier caps gave 33 USD with a flat 3,000 / 1,500 / 1,000, 19 USD with
+so it is counted) that is about **49.8 USD a month** (1.6066 × 31 = 49.80), under the 50 USD target. (Summaries at 12
+per row with nothing per token gave 49.4 USD but cut the final call of a day of few long rows (section 4); notes at
+4,000 + 20 per row with summaries at 2,500 + 20 gave 49.0 USD but left a summary of 49 real rows 259 tokens under its
+cap, and notes at 2,000 + 30 per row cost the same as now but cut a note (section 4); a flat note cap of 5,200 with
+summaries at 4,000 + 10 per row gave 49.3 USD but cut notes of busy parts (section 4); a note cap of 2,000 gave 42.7 USD
+but ran out at medium reasoning on real data, and a flat 6,000 would give 52 USD with a flat overview cap of 1,500, so
+the overviews' total is held to 122,000 tokens; earlier caps gave 33 USD with a flat 3,000 / 1,500 / 1,000, 19 USD with
 1,000 / 400 / 600, and 12.60 USD on the real 30 days; a flat 6,000 / 2,000 / 1,500 would give 48.6 and a flat 8,000 /
 3,000 / 2,000 would give 61, over the target.) In normal use the target is far away: the real Topic of 233 rows cost
 about 0.005 USD a day with reasoning on.
@@ -377,13 +389,13 @@ Measured as non-blank lines that are not comments, docstrings included:
 | file | holds | lines |
 |---|---|---:|
 | `__init__.py` | config, thread, schedule, state, rendering, sending, overview, `/digest` command, switches | 331 |
-| `model.py` | parts, model calls, spend | 231 |
+| `model.py` | parts, model calls, spend | 241 |
 | `rows.py` | reading rows, Topic resolution, aggregates, link cards, images: fetch, dedup, resize | 150 |
 | `web.py` | web page | 110 |
 | `history.py` | history file and its reader | 29 |
-| **plugin code** (804 without docstrings) | | **851** |
-| tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge) | | 729 |
-| README (install, enable, dry run, web page) | | 96 |
+| **plugin code** (813 without docstrings) | | **861** |
+| tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge) | | 732 |
+| README (install, enable, dry run, web page) | | 97 |
 
 Proposed, not built:
 

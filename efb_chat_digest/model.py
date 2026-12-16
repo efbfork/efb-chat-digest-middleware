@@ -20,8 +20,9 @@ ROW_TOKENS = 12
 # cost of a call that left no usage is counted at an upper bound (1 per character, 308 per image: a full 512x512 image).
 TEXT_RATE, IMAGE_TOKENS = 0.7, 216
 WORST_TEXT_RATE, WORST_IMAGE_TOKENS = 1, 308
-# Output caps are totals: reasoning tokens count inside them. A summary gets room by its rows, a note by its tokens.
-SUMMARY_BASE, SUMMARY_PER_ROW, OUT_MAX = 3500, 12, 16000
+# Output caps are totals: reasoning tokens count inside them. A summary gets room by its rows and tokens, a note
+# by its tokens.
+SUMMARY_BASE, SUMMARY_PER_ROW, SUMMARY_PER_TOKEN, OUT_MAX = 3500, 4, 0.05, 16000
 NOTE_BASE, NOTE_PER_TOKEN, OVERVIEW_BASE, OVERVIEW_PER_TOPIC = 600, 0.22, 400, 300
 CUT_NOTE = "\n（以上内容因模型输出达到上限而被截断）"
 ATTEMPTS, RETRY_PAUSE = 3, 20
@@ -63,7 +64,8 @@ def row_tokens(row: Row, worst: bool = False) -> int:
 
 
 def summary_cap(rows: list[Row]) -> int:
-    return min(OUT_MAX, SUMMARY_BASE + SUMMARY_PER_ROW * len(rows))
+    tokens = sum(row_tokens(row) for row in rows)
+    return min(OUT_MAX, SUMMARY_BASE + SUMMARY_PER_ROW * len(rows) + int(SUMMARY_PER_TOKEN * tokens))
 
 
 def note_cap(part: list[Row]) -> int:
@@ -75,15 +77,26 @@ def overview_cap(topics: int) -> int:
 
 
 def split_parts(rows: list[Row]) -> list[list[Row]]:
-    parts: list[list[Row]] = [[]]
-    size = 0
-    for row in rows:
-        if parts[-1] and size + row_tokens(row) > PART_TOKENS - INSTRUCTION_TOKENS:
-            parts.append([])
-            size = 0
-        parts[-1].append(row)
-        size += row_tokens(row)
-    return parts
+    """As few parts as fit a call, as even as they can be: a short last part would leave its note too little room."""
+    sizes = [row_tokens(row) for row in rows]
+
+    def cut(limit: int) -> list[list[Row]]:
+        parts: list[list[Row]] = [[]]
+        size = 0
+        for row, tokens in zip(rows, sizes):
+            if parts[-1] and size + tokens > limit:
+                parts.append([])
+                size = 0
+            parts[-1].append(row)
+            size += tokens
+        return parts
+
+    fewest = len(cut(PART_TOKENS - INSTRUCTION_TOKENS))
+    low, high = 1, PART_TOKENS - INSTRUCTION_TOKENS  # the smallest limit that needs no more parts
+    while fewest > 1 and low < high:
+        middle = (low + high) // 2
+        low, high = (middle + 1, high) if len(cut(middle)) > fewest else (low, middle)
+    return cut(high)
 
 
 def count(
