@@ -164,13 +164,12 @@ class Model:
                 [{"type": "input_text", "text": f"笔记：\n{notes}\n\n总结：\n{final}"}],
                 len(notes) + len(final) + INSTRUCTION_TOKENS,
                 tally,
-                note=True,
                 effort=CHECK_EFFORT,
             )
-        except (httpx.HTTPError, ValueError):
+        except (httpx.HTTPError, ValueError):  # including a reply with no text
             log.exception("The check for missed subjects failed; the summary is posted as it is")
             return final
-        if "](m" not in missed:  # "无", or anything else that cites nothing
+        if missed.endswith(CUT_NOTE) or "](m" not in missed:  # cut off, or "无", or anything that cites nothing
             return final
         missed = missed.rstrip("。；; ")
         paragraphs = final.rstrip().split("\n\n")

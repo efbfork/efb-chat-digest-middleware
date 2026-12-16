@@ -710,7 +710,7 @@ def test_a_reply_cut_off_by_the_model_is_logged_as_an_error_and_still_used_with_
 LONG_DAY = [Row(key=f"m{n}", link=None, text="长" * 40000) for n in (1, 2)]  # two parts: notes, a final call, a check
 
 
-def summarize_with_check(final, missed):
+def summarize_with_check(final, missed, status="completed"):
     bodies = []
 
     def handler(request):
@@ -718,7 +718,7 @@ def summarize_with_check(final, missed):
         checking = "找出笔记里讨论过" in bodies[-1]["instructions"]
         if checking and isinstance(missed, int):
             return httpx.Response(missed)
-        return reply(text=missed if checking else final)(request)
+        return reply(text=missed if checking else final, status=status if checking else "completed")(request)
 
     return make_model(handler).summarize(LONG_DAY, lambda row: None), bodies
 
@@ -756,7 +756,15 @@ def test_a_check_that_finds_nothing_or_fails_leaves_the_summary_as_it_is(missed,
     posted, _ = summarize_with_check(final, missed)
 
     assert posted == final
-    assert ("check for missed subjects failed" in caplog.text) == (missed == 400)
+    assert ("check for missed subjects failed" in caplog.text) == (missed != "无")
+
+
+def test_a_check_reply_cut_off_by_the_model_is_not_added_to_the_summary(caplog):
+    caplog.set_level(logging.ERROR)
+    final = "本日群聊总结如下：\n\n1. 爬山 [山](m1)"
+    posted, _ = summarize_with_check(final, "快递丢件：一件没找到。[快递](m2)；吃饭：", status="incomplete")
+
+    assert posted == final and "incomplete" in caplog.text
 
 
 def test_a_note_cut_off_reaches_the_final_call_without_the_reader_facing_marker():

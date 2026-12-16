@@ -191,7 +191,7 @@ in each answer's `usage` and are what the month's spend records.
   `high` for that call only; it was not asked to return the whole summary: that version cost half as much again and
   reworded the closing point). The code appends the clauses to the summary's closing "另外：" point, numbered or not,
   or adds that point when there is none, so there is always one. A reply with no citation (the model's "无") changes
-  nothing, a failed or empty check is logged at ERROR and the summary is posted as it is, and a summary that ends with
+  nothing, a failed, empty or cut-off check is logged at ERROR and the summary is posted as it is, and a summary that ends with
   the cut notice is not checked. On the 436-row day and a 411-row day (4 runs, real model, nothing posted) the
   summaries missed 5, 1, 2 and 7 subjects of their notes before the check and 0, 0, 1 and 0 after it (read against the
   notes, not counted by keyword); the check repeated a subject already written in 1 of the 4 runs. It costs 0.0018 to

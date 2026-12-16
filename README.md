@@ -65,7 +65,7 @@ supported by this Codex model"). For those, set `reasoning_effort: null`; the re
 
 The plugin sends no output limit, so the model's reasoning does not use up room the summary needs; reasoning is still
 paid as output. A long day is cut into as few parts as fit 49,000 tokens, of about equal size, summarized from
-notes on each part, and one more call then adds any subject the summary left out to its last point (“另外：”). A reply that the model
+notes on each part, and one more call then adds most of the subjects the summary left out to its last point (“另外：”). A reply that the model
 itself cuts off is logged as an error and posted with a line saying it was cut (a cut note is passed on to the final
 call without that line, and an empty note is left out).
 
