@@ -471,8 +471,9 @@ def telegram():
     return Application.builder().token("1:test").request(request).build()
 
 
-def say(app, text, thread=None, user=ADMIN):
-    """One message typed in General or Topic ``thread`` of CHAT, through all of the Application's handlers."""
+def say(app, text, thread=None, user=ADMIN, edited=False):
+    """One message typed (or, if ``edited``, edited) in General or Topic ``thread`` of CHAT, through all of the
+    Application's handlers."""
     message = {"message_id": 1, "date": 0, "text": text, "chat": {"id": int(CHAT), "type": "supergroup"}}
     message["from"] = {"id": user, "is_bot": False, "first_name": "U"}
     if text.startswith("/"):
@@ -482,7 +483,9 @@ def say(app, text, thread=None, user=ADMIN):
 
     async def process():
         async with app:
-            await app.process_update(Update.de_json({"update_id": 1, "message": message}, app.bot))
+            await app.process_update(
+                Update.de_json({"update_id": 1, "edited_message" if edited else "message": message}, app.bot)
+            )
 
     asyncio.run(process())
     for worker in threading.enumerate():
@@ -560,6 +563,53 @@ def test_on_in_general_posts_every_topic_and_the_overview_and_survives_a_restart
 
     say(with_command(digest, again), "/digest off")
     assert digest.state["switches"] == {} and rerun(tmp_path, image, FakeModel())[1].sent == []
+
+
+def test_on_in_general_after_single_topics_still_posts_that_days_overview(etm, tmp_path, image, monkeypatch):
+    monkeypatch.setattr(efb_chat_digest, "yesterday", lambda: DAY)
+    busy_day()
+    bot, model = FakeBot(image), FakeModel()
+    digest = make_digest(tmp_path, bot, model, chats=())
+    app = with_command(digest, bot)
+    say(app, "/digest on", thread="5")
+    say(app, "/digest on", thread="7")
+    say(app, "/digest on")
+    say(app, "/digest on")  # the overview is out now
+
+    assert posts(bot) == [(5, False), (5, True), (7, False), (7, True), (None, False), (None, True), (None, False)]
+    assert "再发全群概览" in bot.sent[4][2] and len(model.requests) == 3
+    assert "2026-12-14 的总结已经发过了" in bot.sent[6][2]
+
+
+def test_on_after_the_budget_stop_says_so_and_runs_nothing(etm, tmp_path, image, monkeypatch):
+    monkeypatch.setattr(efb_chat_digest, "yesterday", lambda: DAY)
+    busy_day()
+    bot, model = FakeBot(image), FakeModel()
+    digest = make_digest(tmp_path, bot, model, chats=())
+    app = with_command(digest, bot)
+    digest.state["stopped"] = datetime.datetime.now(efb_chat_digest.BEIJING).strftime("%Y-%m")
+    say(app, "/digest on")
+
+    assert [text for _, _, text in bot.sent] == [
+        "已开启整个群的每日总结，但这个月的预算已经用完，下个月才会继续生成总结。"
+    ]
+    assert model.requests == []
+    digest.state["stopped"] = "2020-01"  # an older month's stop no longer applies
+    say(app, "/digest on", thread="7")
+    assert "现在开始总结" in bot.sent[1][2] and len(model.requests) == 1
+
+
+def test_editing_a_digest_command_does_not_run_it_again(etm, tmp_path, image, monkeypatch):
+    monkeypatch.setattr(efb_chat_digest, "yesterday", lambda: DAY)
+    busy_day()
+    bot, model = FakeBot(image), FakeModel()
+    digest = make_digest(tmp_path, bot, model, chats=())
+    app = with_command(digest, bot)
+    say(app, "/digest on", thread="7", edited=True)
+
+    assert bot.sent == [] and model.requests == [] and digest.state["switches"] == {}
+    say(app, "/digest on", thread="7")
+    assert posts(bot) == [(7, False), (7, True)]
 
 
 def etm_bot_manager(tmp_path, monkeypatch, seen):

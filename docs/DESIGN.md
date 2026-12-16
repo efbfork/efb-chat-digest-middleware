@@ -96,8 +96,9 @@ forwarded. The work runs in a thread (`asyncio.to_thread`, like ETM's own callba
 
 `on` also summarizes yesterday for what it switched on, in a background thread, so Telegram updates are not held up.
 The reply comes first and says what will happen: how many Topics have more than 10 rows, whether an overview follows,
-or why nothing does (10 rows or fewer; a Topic bound to a private chat, whose rows are never read; no `api_key`; all
-already posted). That run and the daily run take one lock, so they never interleave; both reuse the day's posted
+or why nothing does (10 rows or fewer; a Topic bound to a private chat, whose rows are never read; no `api_key`; the
+month's budget used up; all already posted, the group overview included). Only a new message runs the command, not an
+edit of an old one. That run and the daily run take one lock, so they never interleave; both reuse the day's posted
 message ids (section 9), so a repeat `on` or the daily run posts nothing twice. The `on` run does not mark the day
 done: typed before `run_at`, the daily run still covers everything else that is on. An `on` run that waited past
 midnight for the lock does nothing, so it cannot reset the next day's progress. The command changes only the

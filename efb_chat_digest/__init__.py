@@ -152,7 +152,9 @@ class Digest:
 
     def add_command(self) -> None:
         bot_manager = self.bot_manager
-        handler = CommandHandler("digest", self.command, filters=filters.User(user_id=bot_manager.admins))
+        # PTB's CommandHandler also matches an edited message: editing "/digest on" must not run it again.
+        only_new = filters.User(user_id=bot_manager.admins) & filters.UpdateType.MESSAGE
+        handler = CommandHandler("digest", self.command, filters=only_new)
         bot_manager.dispatcher.add_handler(handler, group=COMMAND_GROUP)
 
     async def command(self, update, context) -> None:
@@ -180,6 +182,8 @@ class Digest:
         """What the reply says about ``day`` after "on", and whether to summarize it now."""
         if not self.config["api_key"]:
             return "，但插件没有配置 api_key，不会生成总结。", False
+        if self.state.get("stopped") == datetime.datetime.now(BEIJING).strftime("%Y-%m"):
+            return "，但这个月的预算已经用完，下个月才会继续生成总结。", False
         sent = self.state["sent"] if self.state.get("day") == day.isoformat() else {}
         due = [
             topic.thread or "general"
@@ -190,9 +194,10 @@ class Digest:
         if not due:
             where = "这里的群聊消息" if thread else "每个 Topic 的群聊消息都"
             return text + f"{day} {where}不超过 {MIN_ROWS} 条（私聊不总结），所以没有总结。", False
-        if all(f"{chat}/{key}" in sent for key in due):
+        overview_due = not thread and len(due) > 1 and f"{chat}/overview" not in sent
+        if all(f"{chat}/{key}" in sent for key in due) and not overview_due:
             return text + f"{day} 的总结已经发过了。", False
-        overview = "，再发全群概览" if not thread and len(due) > 1 else ""
+        overview = "，再发全群概览" if overview_due else ""
         return (
             text + f"现在开始总结 {day} 超过 {MIN_ROWS} 条消息的 {len(due)} 个 Topic{overview}（已发过的不再发）。",
             True,
