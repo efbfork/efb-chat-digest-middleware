@@ -213,8 +213,8 @@ in each answer's `usage` and are what the month's spend records.
   reference subjects before the check and 1, 0 and 0 after it; on the 118-row day, with no reference list, the check
   added 2 or 3 subjects each run (two in all 3 runs), each found in the rows. Repeats of a subject the summary already
   wrote: 1 clear one, and 1 pair of overlapping clauses within a check, in 6 runs; no citation key outside the day's
-  rows and no “引用N” label. One reply came as 9 separate paragraphs instead of one run of clauses, so only the first
-  of them starts with “另外：”. On three small days (15 to 18 rows) the check found one trivial subject, then nothing
+  rows and no “引用N” label. One reply came as 9 separate paragraphs instead of one run of clauses; the code joins the
+  paragraphs of a reply with “；”, so they read as one closing point. On three small days (15 to 18 rows) the check found one trivial subject, then nothing
   twice.
 - Every summary call, single-call days included, is told to label each citation with a few words on what it cites.
   With the reference's `[引用1](m12)` wording it labelled every citation "引用N" in 2 of the 3 runs with the paragraph

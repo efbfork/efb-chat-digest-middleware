@@ -757,6 +757,13 @@ def test_a_subject_the_check_finds_missing_goes_into_the_one_closing_point(final
     assert {body["reasoning"]["effort"] for body in bodies[:-1]} == {"medium"}
 
 
+def test_a_check_reply_in_several_paragraphs_reads_as_one_closing_point():
+    final = "本日群聊总结如下：\n\n1. 爬山 [山](m1)"
+    posted, _ = summarize_with_check(final, "猪脸表情。[猪脸](m15)\n\n快递丢件：一件没找到。[快递](m2)。")
+
+    assert posted == final + "\n\n另外：猪脸表情。[猪脸](m15)；快递丢件：一件没找到。[快递](m2)"
+
+
 def test_a_day_of_one_call_is_checked_as_a_later_turn_of_the_same_conversation():
     final = "本日群聊总结如下：\n\n1. 爬山 [山](m1)"
     rows = [Row(key="m1", link=None, text="周六去爬山"), Row(key="m2", link=None, text="快递丢了一件")]

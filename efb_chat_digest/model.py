@@ -184,7 +184,8 @@ class Model:
             return final
         if missed.endswith(CUT_NOTE) or "](m" not in missed:  # cut off, or "无", or anything that cites nothing
             return final
-        missed = missed.rstrip("。；; ")
+        # A reply in several paragraphs is still one run of clauses.
+        missed = "；".join(part for part in (part.rstrip("。；; ") for part in missed.split("\n\n")) if part.strip())
         paragraphs = final.rstrip().split("\n\n")
         if CLOSING.search(paragraphs[-1]):
             closing = paragraphs[-1].rstrip()
