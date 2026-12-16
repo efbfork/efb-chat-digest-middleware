@@ -164,8 +164,10 @@ Topic-day, at a size where screenshot text and meme captions can be read, whethe
 - **Which:** Photo, Sticker and Document rows with an `image/*` MIME type, Animations (Telegram turns GIFs into MP4)
   and video stickers. An animation or GIF is sent as one still: its middle frame. Why the middle: in 10 sampled
   animations it showed the content at least as well as the first frame and clearly better in 6 (first frames are often
-  black or blank, and captions such as "周五周五敲锣打鼓" appear mid-clip). MP4 and WebM frames come from `ffprobe` and
-  `ffmpeg`, GIF frames from Pillow. The prompt asks the model to take what a picture shows (scene and the text in it)
+  black or blank, and captions such as "周五周五敲锣打鼓" appear mid-clip). GIF frames come from Pillow; a file Pillow
+  cannot open (MP4, WebM) gets its frame from `ffprobe` and `ffmpeg`. The kind is read from the bytes, not the MIME type
+  ETM records: for an animation or video sticker sent from Telegram, ETM records `image/gif` (its converted copy) while
+  the file id still names Telegram's MP4 or WebM, as all 10 video sticker rows of 2026-11-16 to 12-15 do. The prompt asks the model to take what a picture shows (scene and the text in it)
   as part of the conversation whether or not anyone writes about it.
 - **Left out, with a placeholder** (counts from all bridged groups, 2026-11-16 to 12-15):
   - animated stickers (`.tgs`, `[动图]`): 0 rows; rendering Lottie is not worth a dependency.
@@ -375,11 +377,11 @@ Measured as non-blank lines that are not comments, docstrings included:
 |---|---|---:|
 | `__init__.py` | config, thread, schedule, state, rendering, sending, overview, `/digest` command, switches | 333 |
 | `model.py` | parts, model calls, spend | 220 |
-| `rows.py` | reading rows, Topic resolution, aggregates, link cards, pictures: fetch, frame, dedup, resize | 214 |
+| `rows.py` | reading rows, Topic resolution, aggregates, link cards, pictures: fetch, frame, dedup, resize | 216 |
 | `web.py` | web page | 110 |
 | `history.py` | history file and its reader | 29 |
-| **plugin code** (849 without docstrings) | | **906** |
-| tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge) | | 764 |
+| **plugin code** (850 without docstrings) | | **908** |
+| tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge) | | 765 |
 | README (install, enable, dry run, web page) | | 97 |
 
 Proposed, not built:

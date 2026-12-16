@@ -217,7 +217,7 @@ def test_rows_are_read_per_topic_with_removed_children_and_repeated_photos_handl
     first, photo, repeat, card = hiking.rows[:4]
     assert first.text == "Bob: 00:01\n周六🏔️去爬山\n\nDan: 00:03\n我带水"
     assert first.link == "https://t.me/c/1234567890/5/100"
-    assert photo.image == ("id-same-photo", None, "image/jpeg")
+    assert photo.image == ("id-same-photo", None)
     assert photo.text == "Bob: 00:02\n"  # named from the aggregate's author, which no slavechatinfo row backs
     assert repeat.image is None and repeat.text.endswith("[同 m2 的图片]")
     assert card.text == "Bob: 00:04\n看这个\n[路线图] https://example.com/r"
@@ -233,7 +233,7 @@ def test_a_message_sent_from_telegram_is_in_the_same_topic_day(etm):
         "42: 00:01\n周六去爬山吗",
         "Telegram 用户: 00:02\n我去，几点集合？",
     ]
-    assert topic.rows[2].image == ("id-mine", None, "image/jpeg")
+    assert topic.rows[2].image == ("id-mine", None)
 
 
 def test_image_rows_of_unseen_members_use_their_number_and_qq_image_codes_become_a_placeholder(etm):
@@ -339,12 +339,15 @@ def sent_images(request):
     ]
 
 
-def test_an_animation_is_sent_as_its_middle_frame(etm, tmp_path, image):
-    clip = tmp_path / "clip.mp4"  # one second each of red, green, blue: Telegram's form of a GIF
+@pytest.mark.parametrize(("kind", "suffix"), [("Animation", "mp4"), ("VideoSticker", "webm")])
+def test_an_animation_is_sent_as_its_middle_frame(etm, tmp_path, image, kind, suffix):
+    # One second each of red, green, blue, as Telegram stores a GIF (MP4) or a video sticker (WebM). ETM records the
+    # MIME type of its GIF copy for both, while the file id still names the video.
+    clip = tmp_path / f"clip.{suffix}"
     colors = " ".join(f"-f lavfi -i color={color}:size=64x64:duration=1" for color in ("red", "lime", "blue"))
     concat = ["-filter_complex", "concat=n=3", "-pix_fmt", "yuv420p", "-v", "error", str(clip)]
     subprocess.run(["ffmpeg", *colors.split(), *concat], check=True)
-    add(HIKING, 1, media_type="Animation", photo="clip", mime="video/mp4")
+    add(HIKING, 1, media_type=kind, photo="clip", mime="image/gif")
     model = FakeModel()
 
     make_digest(tmp_path, FakeBot(image, files={"id-clip": clip}), model).preview(CHAT, "5", DAY)
@@ -390,9 +393,9 @@ def test_image_download_logs_no_bot_token(tmp_path, image, caplog):
     bot = SimpleNamespace(get_file=lambda file_id, sender_bot_id=None: SimpleNamespace(file_path=url))
     caplog.set_level(logging.INFO)
     try:
-        assert load_image(bot, "id", None, "image/png").startswith("data:image/jpeg;base64,")
+        assert load_image(bot, "id", None).startswith("data:image/jpeg;base64,")
         server.shutdown()
-        assert load_image(bot, "id", None, "image/png") is None  # a failed download logs its type only
+        assert load_image(bot, "id", None) is None  # a failed download logs its type only
     finally:
         server.server_close()
 

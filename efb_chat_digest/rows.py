@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 from efb_telegram_master.db import MsgLog, SlaveChatInfo, TopicAssoc, database
 from efb_telegram_master.db_runtime import connection_scope
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 
 log = logging.getLogger(__name__)
 
@@ -36,7 +36,7 @@ class Row:
     key: str
     link: str | None
     text: str
-    image: tuple[str, str | None, str] | None = None  # file id, the bot that can fetch it, MIME type
+    image: tuple[str, str | None] | None = None  # file id, the bot that can fetch it
     image_tokens: int = 0  # set by read_pictures
 
 
@@ -104,7 +104,7 @@ def read_day(chat: str, day: datetime.date) -> list[Topic]:
             elif media is None:
                 if row.file_unique_id:
                     seen[thread, row.file_unique_id] = key
-                image = (row.file_id, row.file_bot_id, row.mime or "") if row.file_id else None
+                image = (row.file_id, row.file_bot_id) if row.file_id else None
                 media = "" if image else "[图片无法读取]"
             text = "\n".join(part for part in (text, media) if part)
             if text.strip() or image:
@@ -167,10 +167,10 @@ def read_pictures(rows: list[Row], bot_manager) -> None:
     for row in rows:
         if not row.image:
             continue
-        note, data = "[图片无法读取]", _fetch(bot_manager, *row.image[:2])
+        note, data = "[图片无法读取]", _fetch(bot_manager, *row.image)
         if data is not None:
             digest = hashlib.sha256(data).hexdigest()
-            image = None if digest in files else _still(data, row.image[2])
+            image = None if digest in files else _still(data)
             if image is not None:
                 look = _dhash(image)
                 same = [key for seen, key in looks if (look ^ seen).bit_count() <= SAME_LOOK_BITS]
@@ -191,10 +191,10 @@ def image_tokens(image: Image.Image) -> int:
     return (patches * 6 + 4) // 5
 
 
-def load_image(bot_manager, file_id: str, owner: str | None, mime: str) -> str | None:
+def load_image(bot_manager, file_id: str, owner: str | None) -> str | None:
     """The picture as the model sees it, as a JPEG data URL, or None."""
     data = _fetch(bot_manager, file_id, owner)
-    image = None if data is None else _still(data, mime)
+    image = None if data is None else _still(data)
     if image is None:
         return None
     out = io.BytesIO()
@@ -216,15 +216,17 @@ def _fetch(bot_manager, file_id: str, owner: str | None) -> bytes | None:
         return None
 
 
-def _still(data: bytes, mime: str) -> Image.Image | None:
-    """One RGB picture shrunk to fit 768x768: the middle frame of a video (Telegram sends GIFs as MP4) or of a GIF,
-    transparency on white; None if it cannot be decoded."""
+def _still(data: bytes) -> Image.Image | None:
+    """One RGB picture shrunk to fit 768x768: the middle frame of an animated picture, or of a video (Telegram sends
+    GIFs as MP4 and video stickers as WebM), transparency on white; None if it cannot be decoded. The kind is read
+    from the bytes: ETM records a converted GIF's MIME type for a file that is still the Telegram video."""
     try:
-        if mime.startswith("video/"):
-            data = _middle_frame(data)
-        with Image.open(io.BytesIO(data)) as image:
-            if mime == "image/gif":
-                image.seek(image.n_frames // 2)
+        try:
+            image = Image.open(io.BytesIO(data))
+        except UnidentifiedImageError:
+            image = Image.open(io.BytesIO(_middle_frame(data)))
+        with image:
+            image.seek(getattr(image, "n_frames", 1) // 2)
             image.thumbnail(IMAGE_SIZE)
             if image.mode in ("RGBA", "LA", "P"):
                 rgba = image.convert("RGBA")
