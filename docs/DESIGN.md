@@ -181,10 +181,9 @@ in each answer's `usage` and are what the month's spend records.
   paragraph in that call's prompt, with no extra call; a separate call that regroups the notes cost 2.5 times as much,
   still split one subject and lost the descriptive link labels. A single-call day is not grouped.
 - Every summary call, single-call days included, is told to label each citation with a few words on what it cites.
-  With the reference's
-  `[引用1](m12)` wording it labelled every citation "引用N" in 2 of the 3 runs with the paragraph above on a real 436-row
-  day (90 of 90 in one); with this wording, 0 of 138 in 2 runs. On an 81-row single-call Topic-day the
-  same wording gave 0 generic labels in 59 in 2 runs.
+  With the reference's `[引用1](m12)` wording it labelled every citation "引用N" in 2 of the 3 runs with the paragraph
+  above on a real 436-row day (90 of 90 in one); with this wording, 0 of 138 in 2 runs. On an 81-row single-call
+  Topic-day the same wording gave 0 generic labels in 59 in 2 runs.
 
 In the 30 days before this was written the most parts of one Topic-day was 10 (2,404 rows, 1,812 images), the densest
 part held 500 rows of short messages (742 when cut at the limit), and a busy day of all chats had 43 to 54 notes. Of the
@@ -442,7 +441,7 @@ Measured as non-blank lines that are not comments, docstrings included:
 | `history.py` | history file and its reader | 29 |
 | **plugin code** (995 without docstrings) | | **1,061** |
 | tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge, a local web server for links) | | 898 |
-| README (install, enable, dry run, web page) | | 110 |
+| README (install, enable, dry run, web page) | | 112 |
 
 Proposed, not built:
 
