@@ -174,8 +174,8 @@ in each answer's `usage` and are what the month's spend records.
 - Otherwise rows are cut, in time order, into as few parts of up to 49,000 tokens as fit, as even as they can be: the
   plugin uses the smallest part size that needs no more parts. Cut at the limit instead, the last part could hold a
   single row and a note on almost nothing. Each part gets a note call that lists every discussion, with
-  times and message keys. A final call reads all notes and writes the summary. Notes keep the times so a later correction wins over an earlier
-  statement.
+  times and message keys. A final call reads all notes and writes the summary, and a check call then reads the notes
+  and that summary (below). Notes keep the times so a later correction wins over an earlier statement.
 - The final call is told to group the notes' items by subject before it writes: one point per subject, in order of the
   subject's first appearance, with the small subjects (one or two messages) as short clauses of a closing "另外：" point,
   each with its citation. Without it the final call copied the notes' time blocks, so one subject (earphones, albums)
@@ -184,9 +184,18 @@ in each answer's `usage` and are what the month's spend records.
   prompt itself, which also asks for one sentence per small subject (15 to 16 points on an 82-row day, against 10 to 11
   before). The final call still skips some small subjects on a multi-part day: on a 436-row day, 2 to 8 of 27
   reference subjects were missing from a summary of 9 to 13 points (2 runs), and 3 to 10 in repeated final calls on
-  the same notes, whatever the wording. The plugin does not check for them or add them afterwards: a code step that
-  added the note items the summary did not cite repeated a subject already written about in most of its additions,
-  and made a second closing point.
+  the same notes, whatever the wording. A code step that added the note items the summary did not cite repeated a
+  subject already written about in most of its additions, and made a second closing point, so the plugin leaves that
+  judgement to the model: one more call after the final one gets the notes and the summary and lists the subjects of
+  the notes that the summary does not mention at all, one short clause each with its own citations (reasoning effort
+  `high` for that call only; it was not asked to return the whole summary: that version cost half as much again and
+  reworded the closing point). The code appends the clauses to the summary's closing "另外：" point, numbered or not,
+  or adds that point when there is none, so there is always one. A reply with no citation (the model's "无") changes
+  nothing, a failed or empty check is logged at ERROR and the summary is posted as it is, and a summary that ends with
+  the cut notice is not checked. On the 436-row day and a 411-row day (4 runs, real model, nothing posted) the
+  summaries missed 5, 1, 2 and 7 subjects of their notes before the check and 0, 0, 1 and 0 after it (read against the
+  notes, not counted by keyword); the check repeated a subject already written in 1 of the 4 runs. It costs 0.0018 to
+  0.0029 USD, 12 to 27% on top of the day's other calls.
 - Every summary call, single-call days included, is told to label each citation with a few words on what it cites.
   With the reference's `[引用1](m12)` wording it labelled every citation "引用N" in 2 of the 3 runs with the paragraph
   above on a real 436-row day (90 of 90 in one); with this wording, 0 of 138 in 2 runs. On an 81-row single-call
@@ -278,7 +287,8 @@ reasoning is output); the cost is the `usage` the plugin recorded.
   the row tokens of the 436-row Topic-day.
 - Grouping by subject in the merge adds no call, only instructions. A link card adds its title and description to the
   input: in the sample only the merged Topic-day had links with a readable page (2 cards). The grouped text was
-  shorter (12 points against 48) and dropped some small subjects.
+  shorter (12 points against 48) and dropped some small subjects. The check call after it (notes and summary in,
+  a few clauses out) cost 0.0018 to 0.0029 USD on the 436-row and 411-row days, about a fifth of their other calls.
 
 **No automatic stop.** The 50 USD is the target, not a limit the plugin enforces: it keeps
 summarizing when a month's spend passes it, and `monthly_budget_usd` is no longer a setting (a config file that still
@@ -369,7 +379,7 @@ are never written.
 **History.** `Digest._post` appends one JSON line to `<data dir>/history.jsonl` for every summary it produces, real
 or dry run, Topic summary or overview: day, chat, Topic id and name, the rendered HTML (its messages joined), the
 first message's id (null for a dry run or a failed first send), `dry_run`, the time, and `usage`: the sum over every
-model call behind the summary (a long day's notes and its final call count together) of calls, input, cached, output
+model call behind the summary (a long day's notes, its final call and its check call count together) of calls, input, cached, output
 and reasoning tokens, cost and how many replies were cut off. A call that was charged but left no usage (a
 transport error after the request was sent, a reply without `usage`) counts as a call with no tokens, at the cost
 charged to the month's spend, and as cut. The journal keeps only errors, so this is where a summary's cost and cut replies
@@ -442,13 +452,13 @@ Measured as non-blank lines that are not comments, docstrings included:
 | file | holds | lines |
 |---|---|---:|
 | `__init__.py` | config, thread, schedule, state, rendering, sending, overview, `/digest` command, switches | 335 |
-| `model.py` | parts, model calls, spend | 222 |
+| `model.py` | parts, model calls, check call, spend | 258 |
 | `rows.py` | reading rows, Topic resolution, aggregates, link cards, pictures: fetch, frame, dedup, resize; shared links | 365 |
 | `web.py` | web page | 110 |
 | `history.py` | history file and its reader | 29 |
-| **plugin code** (995 without docstrings) | | **1,061** |
-| tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge, a local web server for links) | | 898 |
-| README (install, enable, dry run, web page) | | 112 |
+| **plugin code** (1,027 without docstrings) | | **1,097** |
+| tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge, a local web server for links) | | 941 |
+| README (install, enable, dry run, web page) | | 113 |
 
 Proposed, not built:
 
