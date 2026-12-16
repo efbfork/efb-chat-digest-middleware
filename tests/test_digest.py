@@ -30,7 +30,7 @@ import efb_chat_digest
 from efb_chat_digest import ChatDigestMiddleware, Digest, _linked, render, utf16_len
 from efb_chat_digest.history import add_history, read_history
 from efb_chat_digest.model import CUT_NOTE, PART_TOKENS, TEXT_RATE, Model, summary_cap
-from efb_chat_digest.rows import load_image, read_day
+from efb_chat_digest.rows import Row, load_image, read_day
 from efb_chat_digest.web import serve
 
 CHAT = "-1001234567890"
@@ -368,7 +368,7 @@ def test_long_topic_day_is_cut_into_parts_of_at_most_49k_tokens(etm, tmp_path, i
     assert len(notes) == 3
     sizes = [len(request_text(note)) * TEXT_RATE for note in notes]
     assert max(sizes) <= PART_TOKENS and sizes[0] > PART_TOKENS - 3200  # cut at the limit, not before
-    assert [note["max_output_tokens"] for note in notes] == [2000] * 3
+    assert [note["max_output_tokens"] for note in notes] == [5200] * 3
     assert "第 3 部分笔记" in request_text(final) and final["max_output_tokens"] == 4600  # 4,000 + 10 per row, 60 rows
 
 
@@ -427,7 +427,7 @@ def test_output_caps_grow_with_the_day_and_stop_at_the_maximum(etm, tmp_path, im
     model = FakeModel()
     make_digest(tmp_path, FakeBot(image), model).run_day(DAY)
 
-    assert model.requests[-1]["max_output_tokens"] == 1500  # the overview
+    assert model.requests[-1]["max_output_tokens"] == 1000  # the overview
 
 
 def reply(status="completed", text="总结", output_tokens=3000, reasoning_tokens=2500):
@@ -474,6 +474,21 @@ def test_a_reply_cut_at_the_cap_is_logged_as_an_error_and_still_used_with_a_note
 
     assert answer == "1. 半句话" + CUT_NOTE
     assert [record.levelno for record in caplog.records] == [logging.ERROR] and "incomplete" in caplog.text
+
+
+def test_a_note_cut_at_the_cap_reaches_the_final_call_without_the_reader_facing_marker():
+    bodies = []
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        is_note = "部分（共" in bodies[-1]["instructions"]
+        return reply(status="incomplete" if is_note else "completed", text="半条笔记")(request)
+
+    rows = [Row(key=f"m{n}", link=None, text="长" * 40000) for n in (1, 2)]
+    answer = make_model(handler).summarize(rows, lambda row: None)
+
+    assert len(bodies) == 3 and answer == "半条笔记"  # two cut notes, then the final call
+    assert "第 2 部分笔记：\n半条笔记" in request_text(bodies[-1]) and CUT_NOTE not in request_text(bodies[-1])
 
 
 def test_a_reply_cut_before_any_text_is_an_error(caplog):

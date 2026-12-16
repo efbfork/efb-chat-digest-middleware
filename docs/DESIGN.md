@@ -113,8 +113,8 @@ Each model call gets at most **49,000 input tokens**. Why: the model accepts far
 where models lose detail, and a fixed size keeps each call's cost and worst case predictable.
 
 The output cap (`max_output_tokens`) is a total that includes the model's reasoning tokens, and it follows what the
-call has to write: a Topic summary gets **4,000 + 10 per row of the day, at most 16,000**, a note **2,000**, the
-group overview **1,500**. A first version allowed 1,000 tokens in all, and a busy Topic-day came back with too few
+call has to write: a Topic summary gets **4,000 + 10 per row of the day, at most 16,000**, a note **5,200**, the
+group overview **1,000**. A first version allowed 1,000 tokens in all, and a busy Topic-day came back with too few
 points; the next one allowed a flat 3,000, sized so that a summary fits one Telegram message, which long summaries
 no longer need to (section 8). Reasoning is on (`medium`, section 11) and spends part of the cap before the first
 word: on the real Topic of 233 rows (cap 6,330) a call took 1,100 to 2,500 output tokens, of which 250 to 1,200
@@ -137,12 +137,12 @@ in each answer's `usage` and are what the budget records.
 
 - A Topic-day that fits in one call is summarized in one call.
 - Otherwise rows are cut, in time order, into parts of up to 49,000 tokens. Each part gets a note call (at most
-  2,000 output tokens) that lists every discussion, with times and message keys. A final call reads all notes and
+  5,200 output tokens) that lists every discussion, with times and message keys. A final call reads all notes and
   writes the summary. Notes keep the times so a later correction wins over an earlier statement.
 
 The busiest Topic-day had 1,951 rows, 239,397 characters and 688 distinct images: about 340,000 tokens at the
-measured rates, so about 8 parts and a final call reading at most about 16,000 tokens of notes. One final call has
-room for about 24 notes, three times the worst day, so there is no second merge level.
+measured rates, so about 8 parts and a final call reading at most about 42,000 tokens of notes. One final call has
+room for about 9 notes at the cap, a little over the worst day (real notes are far shorter), so there is no second merge level.
 
 The group overview reads the finished Topic summaries of that chat (typically 1,000 to 2,500 tokens each, never more
 than the summary cap; 11 active Topics at 2,500 tokens: 27,500 tokens), which fits in one call. The cost bound in
@@ -173,20 +173,21 @@ cheaply and only once.
 **Worst case.** Assume every day of a 31-day month is the busiest day seen (16,718 rows, 1.93 M characters,
 7,114 distinct images over 244 Topic-days), at the upper-bound rates (1 token per character, 308 per image, 12 per
 row) and with every answer as long as its cap, reasoning included. The summaries' caps add up to at most
-244 × 4,000 + 10 × 16,718 rows = 1.143 M tokens (the 16,000 maximum only lowers it); notes cap at 2,000 and
-overviews at 1,500. At most 127 notes a day (twice the day's estimate at the measured rates, 3.09 M tokens, over the
+244 × 4,000 + 10 × 16,718 rows = 1.143 M tokens (the 16,000 maximum only lowers it); notes cap at 5,200 and
+overviews at 1,000. At most 127 notes a day (twice the day's estimate at the measured rates, 3.09 M tokens, over the
 48,700 that fit in a part) and at most 122 overviews (one per two Topics), so 493 calls:
 
 | per day | tokens | USD |
 |---|---:|---:|
 | input: text 1.93 M + images 7,114 × 308 = 2.19 M + row overhead 16,718 × 12 = 0.20 M | 4.32 M | 0.432 |
-| input: instructions 493 × 300 = 0.148 M, notes read 127 × 2,000 = 0.254 M, summaries read 1.143 M | 1.545 M | 0.155 |
-| output: summaries 1.143 M, notes 127 × 2,000 = 0.254 M, overviews 122 × 1,500 = 0.183 M | 1.580 M | 0.790 |
-| total | | 1.377 |
+| input: instructions 493 × 300 = 0.148 M, notes read 127 × 5,200 = 0.660 M, summaries read 1.143 M | 1.951 M | 0.195 |
+| output: summaries 1.143 M, notes 127 × 5,200 = 0.660 M, overviews 122 × 1,000 = 0.122 M | 1.925 M | 0.963 |
+| total | | 1.590 |
 
 At GPT-6 Luna prices (0.10 USD per 1 M input, 0.01 cached, 0.50 output; reasoning is output and sits inside every
-cap, so it is counted) that is about **42.7 USD a month**, 1.377 × 31, under the 50 USD limit. (Earlier caps gave
-33 USD with a flat 3,000 / 1,500 / 1,000, 19 USD with 1,000 / 400 / 600, and 12.60 USD on the real 30 days; a flat
+cap, so it is counted) that is about **49.3 USD a month**, 1.590 × 31, under the 50 USD limit. (A note cap of 2,000 gave 42.7 USD but
+ran out at medium reasoning on real data (cut at 4,000 as well; 6,000 completed, but would give 52 USD with the
+overview at 1,500, so the note cap is 5,200 and the overview cap 1,000); earlier caps gave 33 USD with a flat 3,000 / 1,500 / 1,000, 19 USD with 1,000 / 400 / 600, and 12.60 USD on the real 30 days; a flat
 6,000 / 2,000 / 1,500 would give 48.6 and a flat 8,000 / 3,000 / 2,000 would give 61, over the limit.) In normal use the
 ceiling is far away: the real Topic of 233 rows cost about 0.005 USD a day with reasoning on.
 
@@ -200,7 +201,7 @@ in advance, the overshoot is limited to one call's estimate error, well under on
 most 0.0064 USD in input and output together; at the upper-bound estimate it is checked as at most about 0.0085
 USD). Retries are counted like any call.
 
-No downgrade path (text-only mode when the money runs low): with the worst month at 42.7 USD it would be code
+No downgrade path (text-only mode when the money runs low): with the worst month at 49.3 USD it would be code
 for a case that should not happen.
 
 ## 7. Links back to the original messages

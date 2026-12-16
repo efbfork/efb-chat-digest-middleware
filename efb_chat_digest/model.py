@@ -22,7 +22,7 @@ TEXT_RATE, IMAGE_TOKENS = 0.7, 216
 WORST_TEXT_RATE, WORST_IMAGE_TOKENS = 1, 308
 # Output caps are totals: reasoning tokens count inside them. A summary gets room by the size of its day.
 SUMMARY_BASE, SUMMARY_PER_ROW, SUMMARY_MAX = 4000, 10, 16000
-NOTE_OUT, OVERVIEW_OUT = 2000, 1500
+NOTE_OUT, OVERVIEW_OUT = 5200, 1000
 CUT_NOTE = "\n（以上内容因模型输出达到上限而被截断）"
 ATTEMPTS, RETRY_PAUSE = 3, 20
 
@@ -127,6 +127,7 @@ class Model:
                 self._estimate(part),
                 NOTE_OUT,
                 tally,
+                mark_cut=False,
             )
             notes.append(f"第 {number} 部分笔记：\n{note}")
         text = "\n\n".join(notes)
@@ -172,9 +173,18 @@ class Model:
         self.save()
 
     def _call(
-        self, instructions: str, content: list[dict], estimate: int, max_out: int, tally: dict | None = None
+        self,
+        instructions: str,
+        content: list[dict],
+        estimate: int,
+        max_out: int,
+        tally: dict | None = None,
+        mark_cut: bool = True,
     ) -> str:
-        """Check the worst cost of this call against the month's spending before every attempt."""
+        """Check the worst cost of this call against the month's spending before every attempt.
+
+        A reply cut at the cap gets the cut marker unless ``mark_cut`` is false (a note, which only the final call reads).
+        """
         month = datetime.datetime.now(BEIJING).strftime("%Y-%m")
         spend = self.state.setdefault("spend", {})
         worst = (estimate * self.prices["input"] + max_out * self.prices["output"]) / 1e6
@@ -242,7 +252,7 @@ class Model:
         count(tally, usage["input_tokens"], cached, usage["output_tokens"], reasoning, cost, status != "completed")
         if status != "completed":  # for example max_output_tokens: the reply was cut off
             log.error("Model reply is %s (%s), cap %s tokens", status, data.get("incomplete_details"), max_out)
-            if answer:
+            if answer and mark_cut:
                 answer += CUT_NOTE
         if not answer:
             raise ValueError("The model returned no text.")
