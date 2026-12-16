@@ -278,7 +278,7 @@ class Digest:
         )
         usage: dict = {}
         try:
-            answer = self.model.overview(text, len(done), usage)
+            answer = self.model.overview(text, usage)
         except Exception:
             log.exception("Group overview for %s failed", chat)
             return

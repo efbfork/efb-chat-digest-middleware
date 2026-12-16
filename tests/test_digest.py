@@ -29,7 +29,7 @@ from telegram.request import HTTPXRequest
 import efb_chat_digest
 from efb_chat_digest import ChatDigestMiddleware, Digest, _linked, render, utf16_len
 from efb_chat_digest.history import add_history, read_history
-from efb_chat_digest.model import CUT_NOTE, PART_TOKENS, TEXT_RATE, Model, note_cap, split_parts, summary_cap
+from efb_chat_digest.model import CUT_NOTE, PART_TOKENS, TEXT_RATE, Model, split_parts
 from efb_chat_digest.rows import Row, load_image, read_day
 from efb_chat_digest.web import serve
 
@@ -368,9 +368,7 @@ def test_long_topic_day_is_cut_into_parts_of_at_most_49k_tokens(etm, tmp_path, i
     assert len(notes) == 3
     sizes = [len(request_text(note)) * TEXT_RATE for note in notes]
     assert max(sizes) <= PART_TOKENS and min(sizes) > 0.95 * max(sizes)  # as few parts as fit, and even
-    assert [note["max_output_tokens"] for note in notes] == [9923, 9923, 9923]  # 600 + 0.22 per token of the part
-    # 3,300 + 4 per row + 0.05 per token: 60 rows of 2,119 tokens
-    assert "第 3 部分笔记" in request_text(final) and final["max_output_tokens"] == 9897
+    assert "第 3 部分笔记" in request_text(final)
 
 
 def test_a_day_just_over_one_part_is_cut_in_halves_not_into_a_full_part_and_a_short_one():
@@ -398,7 +396,7 @@ def test_a_day_whose_characters_exceed_the_part_size_but_whose_tokens_fit_is_one
     model = FakeModel()
     make_digest(tmp_path, FakeBot(image), model).run_day(DAY)
 
-    assert [request["max_output_tokens"] for request in model.requests] == [5697]
+    assert len(model.requests) == 1
 
 
 def test_message_keys_written_as_plain_text_after_several_parts_still_become_links(etm, tmp_path, image):
@@ -427,29 +425,14 @@ def test_reasoning_is_sent_by_default_and_left_out_when_null(etm, tmp_path, imag
     assert gateway.requests and all("reasoning" not in request for request in gateway.requests)
 
 
-def test_output_caps_grow_with_the_day_and_stop_at_the_maximum(etm, tmp_path, image):
-    row = Row(key="m1", link=None, text="长" * 1000)  # 712 tokens
-    assert [summary_cap([row] * rows) for rows in (0, 49, 400)] == [3300, 5240, 16000]
-    assert [note_cap([row] * rows) for rows in (1, 66, 100)] == [756, 10938, 16000]
+def test_no_request_limits_the_output(etm, tmp_path, image):
     busy_day()
+    for minute in range(60):
+        add(GAMES, minute, "长" * 3000, thread="7")  # notes, final call and overview
     model = FakeModel()
     make_digest(tmp_path, FakeBot(image), model).run_day(DAY)
 
-    assert model.requests[-1]["max_output_tokens"] == 1000  # the overview of 2 Topics
-
-
-def test_the_overview_cap_grows_with_the_number_of_topics():
-    bodies = []
-
-    def handler(request):
-        bodies.append(json.loads(request.content))
-        return reply()(request)
-
-    model = make_model(handler)
-    model.overview("t1 爬山群", 2)
-    model.overview("t1 爬山群", 11)
-
-    assert [body["max_output_tokens"] for body in bodies] == [1000, 3700]  # 400 + 300 per Topic
+    assert len(model.requests) > 3 and all("max_output_tokens" not in request for request in model.requests)
 
 
 def reply(status="completed", text="总结", output_tokens=3000, reasoning_tokens=2500):
@@ -484,20 +467,20 @@ def make_model(handler, state=None):
 
 def test_reasoning_tokens_are_paid_as_output_tokens():
     state = {}
-    make_model(reply(), state).overview("t1 爬山群", 1)  # 3,000 output tokens, 2,500 of them reasoning
+    make_model(reply(), state).overview("t1 爬山群")  # 3,000 output tokens, 2,500 of them reasoning
 
     assert sum(state["spend"].values()) == pytest.approx((1000 * 0.10 + 3000 * 0.50) / 1e6)
 
 
-def test_a_reply_cut_at_the_cap_is_logged_as_an_error_and_still_used_with_a_note(caplog):
+def test_a_reply_cut_off_by_the_model_is_logged_as_an_error_and_still_used_with_a_note(caplog):
     caplog.set_level(logging.ERROR)
-    answer = make_model(reply(status="incomplete", text="1. 半句话")).overview("t1 爬山群", 1)
+    answer = make_model(reply(status="incomplete", text="1. 半句话")).overview("t1 爬山群")
 
     assert answer == "1. 半句话" + CUT_NOTE
     assert [record.levelno for record in caplog.records] == [logging.ERROR] and "incomplete" in caplog.text
 
 
-def test_a_note_cut_at_the_cap_reaches_the_final_call_without_the_reader_facing_marker():
+def test_a_note_cut_off_reaches_the_final_call_without_the_reader_facing_marker():
     bodies = []
 
     def handler(request):
@@ -534,7 +517,7 @@ def test_an_empty_note_is_left_out_and_the_summary_is_written_from_the_others(ca
 def test_a_reply_cut_before_any_text_is_an_error(caplog):
     caplog.set_level(logging.ERROR)
     with pytest.raises(ValueError, match="no text"):
-        make_model(reply(status="incomplete", text="")).overview("t1 爬山群", 1)
+        make_model(reply(status="incomplete", text="")).overview("t1 爬山群")
 
     assert "incomplete" in caplog.text
 
@@ -542,8 +525,8 @@ def test_a_reply_cut_before_any_text_is_an_error(caplog):
 def test_a_tally_counts_the_cut_replies_and_reasoning_of_every_call():
     tally = {}
     model = make_model(reply(status="incomplete", text="半句话"))
-    model.overview("t1 爬山群", 1, tally)
-    model.overview("t1 爬山群", 1, tally)
+    model.overview("t1 爬山群", tally)
+    model.overview("t1 爬山群", tally)
 
     assert (tally["calls"], tally["output"], tally["reasoning"], tally["incomplete"]) == (2, 6000, 5000, 2)
 
@@ -559,7 +542,7 @@ def test_a_charged_call_without_usage_counts_in_the_tally_as_incomplete_with_no_
         return reply(text="好")(request)
 
     tally = {}
-    make_model(lost_then_answered).overview("t1 爬山群", 1, tally)
+    make_model(lost_then_answered).overview("t1 爬山群", tally)
 
     assert (tally["calls"], tally["incomplete"], tally["output"]) == (2, 1, 3000)
     assert tally["cost"] > 0.0016  # the lost call is counted at its highest cost on top of the answered one

@@ -56,15 +56,13 @@ configured here: a `chats` list from an older version is ignored, and nothing ru
 Some OpenAI-compatible gateways reject the `reasoning` field (HTTP 400, for example "reasoning effort is not
 supported by this Codex model"). For those, set `reasoning_effort: null`; the request then has no `reasoning` field.
 
-Reasoning tokens count inside the output cap: a Topic summary may use 3,300 tokens plus 4 per row and 0.05 per token of
-the day, a note 600 plus 0.22 per token of its part, about 11,000 for a full part (both at most 16,000), the overview
-400 plus 300 per Topic it covers. A long day is cut into as few parts as fit 49,000 tokens, of about equal size. A reply
-that stops at its cap is logged as an error and posted with a line saying it was cut (a note cut at its cap is passed on
-to the final call without that line, and an empty note is left out).
+The plugin sends no output limit, so the model's reasoning does not use up room the summary needs; reasoning is still
+paid as output. A long day is cut into as few parts as fit 49,000 tokens, of about equal size. A reply that the model
+itself cuts off is logged as an error and posted with a line saying it was cut (a cut note is passed on to the final
+call without that line, and an empty note is left out).
 
-Some gateways also ignore `max_output_tokens`, so a call can produce more output than the cap. The recorded cost does
-not rely on the cap: every call is priced from the `usage` in the response, and a response without `usage` is counted
-at its highest possible cost.
+Every call is priced from the `usage` in the response, and a response without `usage` is counted at a stated bound:
+its input plus 32,000 output tokens.
 
 ## Enable
 
@@ -109,8 +107,8 @@ EFB.
 While EFB runs, `http://127.0.0.1:8765/` lists the days that have summaries, newest first. A day shows each chat's
 overview and Topic summaries as they were posted, with a link to the Telegram message, and a "dry run" badge on messages
 that were never sent. Under each title is one line of what its model calls used: number of calls, tokens in (and how
-many were cached), tokens out (and how many of them were reasoning), cost in USD, and "incomplete" if a reply was cut at
-the output cap or a call was charged but left no usage; summaries made before this was kept show no line. The top line
+many were cached), tokens out (and how many of them were reasoning), cost in USD, and "incomplete" if a reply was cut off
+or a call was charged but left no usage; summaries made before this was kept show no line. The top line
 shows this month's spending, the last day worked on and whether it is done, and what is
 switched on (per chat: the whole group except some Topics, or single Topics). `?q=text` (the search box) keeps only the
 summaries that contain the text.

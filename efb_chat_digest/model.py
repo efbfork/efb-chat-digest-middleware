@@ -20,10 +20,9 @@ ROW_TOKENS = 12
 # cost of a call that left no usage is counted at an upper bound (1 per character, 308 per image: a full 512x512 image).
 TEXT_RATE, IMAGE_TOKENS = 0.7, 216
 WORST_TEXT_RATE, WORST_IMAGE_TOKENS = 1, 308
-# Output caps are totals: reasoning tokens count inside them. A summary gets room by its rows and tokens, a note
-# by its tokens.
-SUMMARY_BASE, SUMMARY_PER_ROW, SUMMARY_PER_TOKEN, OUT_MAX = 3300, 4, 0.05, 16000
-NOTE_BASE, NOTE_PER_TOKEN, OVERVIEW_BASE, OVERVIEW_PER_TOPIC = 600, 0.22, 400, 300
+# No output limit is sent. A call that left no usage is charged for this much output: more than twice the longest
+# reply measured (12,497 tokens, reasoning included).
+NO_USAGE_OUTPUT_TOKENS = 32_000
 CUT_NOTE = "\n（以上内容因模型输出达到上限而被截断）"
 ATTEMPTS, RETRY_PAUSE = 3, 20
 
@@ -61,19 +60,6 @@ def row_tokens(row: Row, worst: bool = False) -> int:
     """Characters at a token rate, plus the key, name and time, plus one image: measured, or an upper bound."""
     rate, image = (WORST_TEXT_RATE, WORST_IMAGE_TOKENS) if worst else (TEXT_RATE, IMAGE_TOKENS)
     return int(len(row.text) * rate) + ROW_TOKENS + (image if row.image else 0)
-
-
-def summary_cap(rows: list[Row]) -> int:
-    tokens = sum(row_tokens(row) for row in rows)
-    return min(OUT_MAX, SUMMARY_BASE + SUMMARY_PER_ROW * len(rows) + int(SUMMARY_PER_TOKEN * tokens))
-
-
-def note_cap(part: list[Row]) -> int:
-    return min(OUT_MAX, NOTE_BASE + int(NOTE_PER_TOKEN * sum(row_tokens(row) for row in part)))
-
-
-def overview_cap(topics: int) -> int:
-    return OVERVIEW_BASE + OVERVIEW_PER_TOPIC * topics
 
 
 def split_parts(rows: list[Row]) -> list[list[Row]]:
@@ -134,14 +120,13 @@ class Model:
         """``tally``, if given, is filled with the tokens, cost and status of every call made for this summary."""
         parts = split_parts(rows)
         if len(parts) == 1:
-            return self._call(SUMMARY, self._content(rows, load_image), self._estimate(rows), summary_cap(rows), tally)
+            return self._call(SUMMARY, self._content(rows, load_image), self._estimate(rows), tally)
         notes = []
         for number, part in enumerate(parts, 1):
             note = self._call(
                 SUMMARY + "\n\n" + NOTE.format(number, len(parts)),
                 self._content(part, load_image),
                 self._estimate(part),
-                note_cap(part),
                 tally,
                 note=True,
             )
@@ -156,19 +141,11 @@ class Model:
             SUMMARY + FROM_NOTES,
             [{"type": "input_text", "text": text}],
             len(text) + INSTRUCTION_TOKENS,
-            summary_cap(rows),
             tally,
         )
 
-    def overview(self, text: str, topics: int, tally: dict | None = None) -> str:
-        """``topics`` is how many Topic summaries ``text`` holds; the output cap grows with it."""
-        return self._call(
-            OVERVIEW,
-            [{"type": "input_text", "text": text}],
-            len(text) + INSTRUCTION_TOKENS,
-            overview_cap(topics),
-            tally,
-        )
+    def overview(self, text: str, tally: dict | None = None) -> str:
+        return self._call(OVERVIEW, [{"type": "input_text", "text": text}], len(text) + INSTRUCTION_TOKENS, tally)
 
     @staticmethod
     def _estimate(rows: list[Row]) -> int:
@@ -203,23 +180,21 @@ class Model:
         instructions: str,
         content: list[dict],
         estimate: int,
-        max_out: int,
         tally: dict | None = None,
         note: bool = False,
     ) -> str:
         """One call, retried on transient errors; its cost is added to the month's spend.
 
-        A reply cut at the cap gets the cut marker and an empty reply is an error, except for a ``note``: only the final
-        call reads it, which goes on without an empty one.
+        A reply the model cut off at its own limit gets the cut marker and an empty reply is an error, except for a
+        ``note``: only the final call reads it, which goes on without an empty one.
         """
         month = datetime.datetime.now(BEIJING).strftime("%Y-%m")
-        worst = (estimate * self.prices["input"] + max_out * self.prices["output"]) / 1e6
+        worst = (estimate * self.prices["input"] + NO_USAGE_OUTPUT_TOKENS * self.prices["output"]) / 1e6
         for attempt in range(1, ATTEMPTS + 1):
             body = {
                 "model": self.name,
                 "instructions": instructions,
                 "input": [{"role": "user", "content": content}],
-                "max_output_tokens": max_out,
                 "store": False,
             }
             if self.reasoning_effort:
@@ -271,7 +246,7 @@ class Model:
         reasoning = (usage.get("output_tokens_details") or {}).get("reasoning_tokens", 0)
         count(tally, usage["input_tokens"], cached, usage["output_tokens"], reasoning, cost, status != "completed")
         if status != "completed":  # for example max_output_tokens: the reply was cut off
-            log.error("Model reply is %s (%s), cap %s tokens", status, data.get("incomplete_details"), max_out)
+            log.error("Model reply is %s (%s)", status, data.get("incomplete_details"))
             if answer and not note:
                 answer += CUT_NOTE
         if not answer and not note:
