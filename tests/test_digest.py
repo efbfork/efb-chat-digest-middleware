@@ -69,12 +69,14 @@ class FakeBot:
 
 
 class FakeModel:
-    def __init__(self, input_tokens=1000, answer=ANSWER):
-        self.requests, self.input_tokens, self.answer = [], input_tokens, answer
+    def __init__(self, input_tokens=1000, answer=ANSWER, missed="无"):
+        self.requests, self.input_tokens, self.answer, self.missed = [], input_tokens, answer, missed
 
     def __call__(self, request):
         self.requests.append(json.loads(request.content))
-        answer = OVERVIEW if "全群概览" in self.requests[-1]["instructions"] else self.answer
+        instructions = self.requests[-1]["instructions"]
+        checking = "找出笔记里讨论过" in instructions
+        answer = OVERVIEW if "全群概览" in instructions else self.missed if checking else self.answer
         return httpx.Response(
             200,
             json={
@@ -577,8 +579,8 @@ def test_long_topic_day_is_cut_into_parts_of_at_most_49k_tokens(etm, tmp_path, i
     model = FakeModel()
     make_digest(tmp_path, FakeBot(image), model).run_day(DAY)
 
-    notes, final = model.requests[:-1], model.requests[-1]
-    assert len(notes) == 3
+    *notes, final, check = model.requests
+    assert len(notes) == 3 and "总结：\n" + ANSWER in request_text(check)
     sizes = [len(request_text(note)) * TEXT_RATE for note in notes]
     assert max(sizes) <= PART_TOKENS and min(sizes) > 0.95 * max(sizes)  # as few parts as fit, and even
     assert "第 3 部分笔记" in request_text(final)
@@ -590,7 +592,7 @@ def test_only_the_call_that_merges_notes_is_told_to_group_them_by_subject(etm, t
     model = FakeModel()
     make_digest(tmp_path, FakeBot(image), model).run_day(DAY)
 
-    *notes, final = [request["instructions"] for request in model.requests]
+    *notes, final, _check = [request["instructions"] for request in model.requests]
     assert "归到一起" in final
     assert not any("归到一起" in instructions for instructions in notes)
 
@@ -600,7 +602,7 @@ def test_a_day_just_over_one_part_is_cut_in_halves_not_into_a_full_part_and_a_sh
     assert [len(part) for part in split_parts([row] * 24)] == [12, 12]
 
 
-def test_a_two_part_summarys_record_sums_its_three_calls_and_an_overview_has_its_own(etm, tmp_path, image):
+def test_a_two_part_summarys_record_sums_its_four_calls_and_an_overview_has_its_own(etm, tmp_path, image):
     busy_day()
     for minute in range(30):
         add(GAMES, minute, "长" * 3000, thread="7")
@@ -609,7 +611,7 @@ def test_a_two_part_summarys_record_sums_its_three_calls_and_an_overview_has_its
     games, overview = (r["usage"] for r in read_history(tmp_path / "data") if r["thread"] == "7" or r["overview"])
     cost = (1000 * 0.10 + 100 * 0.50) / 1e6
     assert games == pytest.approx(
-        {"calls": 3, "input": 3000, "cached": 0, "output": 300, "reasoning": 120, "cost": 3 * cost, "incomplete": 0}
+        {"calls": 4, "input": 4000, "cached": 0, "output": 400, "reasoning": 160, "cost": 4 * cost, "incomplete": 0}
     )
     assert overview["calls"] == 1 and overview["incomplete"] == 0
 
@@ -630,7 +632,7 @@ def test_message_keys_written_as_plain_text_after_several_parts_still_become_lin
     bot, model = FakeBot(image), FakeModel(answer=answer)
     make_digest(tmp_path, bot, model).run_day(DAY)
 
-    assert len(model.requests) == 4  # three parts and the final step
+    assert len(model.requests) == 5  # three parts, the final step and its check
     post = bot.sent[0][2]
     link = "https://t.me/c/1234567890/7/"
     assert post.count(f'<a href="{link}') == 4
@@ -682,6 +684,7 @@ def reply(status="completed", text="总结", output_tokens=3000, reasoning_token
 def make_model(handler, state=None):
     config = {
         "model": "m",
+        "reasoning_effort": "medium",
         "price_per_million": {"input": 0.10, "cached_input": 0.01, "output": 0.50},
         "base_url": "https://example.invalid/v1",
         "api_key": "k",
@@ -704,6 +707,58 @@ def test_a_reply_cut_off_by_the_model_is_logged_as_an_error_and_still_used_with_
     assert [record.levelno for record in caplog.records] == [logging.ERROR] and "incomplete" in caplog.text
 
 
+LONG_DAY = [Row(key=f"m{n}", link=None, text="长" * 40000) for n in (1, 2)]  # two parts: notes, a final call, a check
+
+
+def summarize_with_check(final, missed):
+    bodies = []
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        checking = "找出笔记里讨论过" in bodies[-1]["instructions"]
+        if checking and isinstance(missed, int):
+            return httpx.Response(missed)
+        return reply(text=missed if checking else final)(request)
+
+    return make_model(handler).summarize(LONG_DAY, lambda row: None), bodies
+
+
+@pytest.mark.parametrize(
+    "final, expected",
+    [
+        (
+            "本日群聊总结如下：\n\n1. 爬山 [山](m1)\n\n另外：猪脸表情。[猪脸](m15)",
+            "本日群聊总结如下：\n\n1. 爬山 [山](m1)\n\n另外：猪脸表情。[猪脸](m15)；快递丢件：一件没找到。[快递](m2)",
+        ),
+        (
+            "本日群聊总结如下：\n\n1. 爬山 [山](m1)\n\n2. 另外：猪脸表情 [猪脸](m15)",
+            "本日群聊总结如下：\n\n1. 爬山 [山](m1)\n\n2. 另外：猪脸表情 [猪脸](m15)；快递丢件：一件没找到。[快递](m2)",
+        ),
+        (
+            "本日群聊总结如下：\n\n1. 爬山 [山](m1)",
+            "本日群聊总结如下：\n\n1. 爬山 [山](m1)\n\n另外：快递丢件：一件没找到。[快递](m2)",
+        ),
+    ],
+    ids=["unnumbered closing point", "numbered closing point", "no closing point yet"],
+)
+def test_a_subject_the_check_finds_missing_goes_into_the_one_closing_point(final, expected):
+    posted, bodies = summarize_with_check(final, "快递丢件：一件没找到。[快递](m2)。")
+
+    assert posted == expected and posted.count("另外：") == 1
+    assert "总结：\n" + final in request_text(bodies[-1]) and bodies[-1]["reasoning"] == {"effort": "high"}
+    assert {body["reasoning"]["effort"] for body in bodies[:-1]} == {"medium"}
+
+
+@pytest.mark.parametrize("missed", ["无", "", 400], ids=["nothing missed", "empty reply", "failed call"])
+def test_a_check_that_finds_nothing_or_fails_leaves_the_summary_as_it_is(missed, caplog):
+    caplog.set_level(logging.ERROR)
+    final = "本日群聊总结如下：\n\n1. 爬山 [山](m1)"
+    posted, _ = summarize_with_check(final, missed)
+
+    assert posted == final
+    assert ("check for missed subjects failed" in caplog.text) == (missed == 400)
+
+
 def test_a_note_cut_off_reaches_the_final_call_without_the_reader_facing_marker():
     bodies = []
 
@@ -715,8 +770,8 @@ def test_a_note_cut_off_reaches_the_final_call_without_the_reader_facing_marker(
     rows = [Row(key=f"m{n}", link=None, text="长" * 40000) for n in (1, 2)]
     answer = make_model(handler).summarize(rows, lambda row: None)
 
-    assert len(bodies) == 3 and answer == "半条笔记"  # two cut notes, then the final call
-    assert "第 2 部分笔记：\n半条笔记" in request_text(bodies[-1]) and CUT_NOTE not in request_text(bodies[-1])
+    assert len(bodies) == 4 and answer == "半条笔记"  # two cut notes, the final call, its check
+    assert "第 2 部分笔记：\n半条笔记" in request_text(bodies[-2]) and CUT_NOTE not in request_text(bodies[-2])
 
 
 def test_an_empty_note_is_left_out_and_the_summary_is_written_from_the_others(caplog):
@@ -731,8 +786,8 @@ def test_an_empty_note_is_left_out_and_the_summary_is_written_from_the_others(ca
     rows = [Row(key=f"m{n}", link=None, text="长" * 40000) for n in (1, 2)]
     assert make_model(handler).summarize(rows, lambda row: None) == "笔记"
 
-    final = request_text(bodies[-1])
-    assert len(bodies) == 3 and "第 2 部分笔记：\n笔记" in final and "第 1 部分" not in final
+    final = request_text(bodies[-2])
+    assert len(bodies) == 4 and "第 2 部分笔记：\n笔记" in final and "第 1 部分" not in final
     assert "Note 1 of 2 came back empty" in caplog.text
     with pytest.raises(ValueError, match="no text"):  # with no note at all there is nothing to summarize
         make_model(reply(status="incomplete", text="")).summarize(rows, lambda row: None)

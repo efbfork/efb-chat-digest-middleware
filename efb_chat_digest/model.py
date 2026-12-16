@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import logging
+import re
 import time
 from collections.abc import Callable
 
@@ -48,6 +49,11 @@ FROM_NOTES = """
 
 NOTE = """下面是一天群聊记录的第 {} 部分（共 {} 部分），格式同上：每条消息以消息编号开头。
 请用笔记列出这部分讨论过的每一个话题，一个都不要漏，也不要合并不相关的话题：每条写明时间、要点和相关的消息编号（如 m12），图片写明内容。只写纯文本。"""
+
+CHECK = """下面是一天群聊的分段笔记，和根据这些笔记写成的总结。笔记里的消息编号（m12 这样的）就是总结引用用的编号。
+请找出笔记里讨论过、但总结里完全没有提到的主题。总结里已经写过的主题，即使笔记里有更多细节，也不算漏。只回复漏掉的主题：每个主题一个简短分句，格式“主题名：一句话（引用）”，引用写成 [两三个词的说明](m12) 的形式，使用笔记里的消息编号，每个主题附上它自己的引用，不要写“引用1”这样的序号；分句之间用“；”隔开，不要序号，不要开头语和解释，不要用其他格式。如果没有漏掉的主题，只回复“无”，不要写引用。"""
+CHECK_EFFORT = "high"
+CLOSING = re.compile(r"(?m)^\s*(?:\d+\.\s*)?另外[:：]")
 
 OVERVIEW = """你是一个专业的群聊概括助手。下面是同一个群里各个话题今天的总结，每段以话题编号（t1、t2……）和话题名开头。
 请写一份全群概览：
@@ -137,12 +143,43 @@ class Model:
         if not notes:
             raise ValueError("The model returned no text.")
         text = "\n\n".join(notes)
-        return self._call(
+        final = self._call(
             SUMMARY + FROM_NOTES,
             [{"type": "input_text", "text": text}],
             len(text) + INSTRUCTION_TOKENS,
             tally,
         )
+        return self._with_missed(text, final, tally)
+
+    def _with_missed(self, notes: str, final: str, tally: dict | None) -> str:
+        """One more call asks which subjects of the notes the final left out and adds them to its closing point.
+
+        The call fails or comes back empty without costing the summary: the final is posted as it is.
+        """
+        if final.endswith(CUT_NOTE):
+            return final
+        try:
+            missed = self._call(
+                CHECK,
+                [{"type": "input_text", "text": f"笔记：\n{notes}\n\n总结：\n{final}"}],
+                len(notes) + len(final) + INSTRUCTION_TOKENS,
+                tally,
+                note=True,
+                effort=CHECK_EFFORT,
+            )
+        except (httpx.HTTPError, ValueError):
+            log.exception("The check for missed subjects failed; the summary is posted as it is")
+            return final
+        if "](m" not in missed:  # "无", or anything else that cites nothing
+            return final
+        missed = missed.rstrip("。；; ")
+        paragraphs = final.rstrip().split("\n\n")
+        if CLOSING.search(paragraphs[-1]):
+            closing = paragraphs[-1].rstrip()
+            paragraphs[-1] = closing + ("" if closing.endswith(("；", "。")) else "；") + missed
+        else:
+            paragraphs.append("另外：" + missed)
+        return "\n\n".join(paragraphs)
 
     def overview(self, text: str, tally: dict | None = None) -> str:
         return self._call(OVERVIEW, [{"type": "input_text", "text": text}], len(text) + INSTRUCTION_TOKENS, tally)
@@ -182,11 +219,13 @@ class Model:
         estimate: int,
         tally: dict | None = None,
         note: bool = False,
+        effort: str | None = None,
     ) -> str:
         """One call, retried on transient errors; its cost is added to the month's spend.
 
         A reply the model cut off at its own limit gets the cut marker and an empty reply is an error, except for a
-        ``note``: only the final call reads it, which goes on without an empty one.
+        ``note``: only the final call reads it, which goes on without an empty one. ``effort`` replaces the
+        configured reasoning effort for this call (a config without reasoning stays without).
         """
         month = datetime.datetime.now(BEIJING).strftime("%Y-%m")
         worst = (estimate * self.prices["input"] + NO_USAGE_OUTPUT_TOKENS * self.prices["output"]) / 1e6
@@ -198,7 +237,7 @@ class Model:
                 "store": False,
             }
             if self.reasoning_effort:
-                body["reasoning"] = {"effort": self.reasoning_effort}
+                body["reasoning"] = {"effort": effort or self.reasoning_effort}
             try:
                 response = self.client.post("responses", json=body)
                 if response.status_code != 429 and response.status_code < 500:
