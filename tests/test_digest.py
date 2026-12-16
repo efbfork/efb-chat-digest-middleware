@@ -358,6 +358,19 @@ def test_an_animation_is_sent_as_its_middle_frame(etm, tmp_path, image, kind, su
     assert green > 200 and red < 50 and blue < 50
 
 
+def test_a_phone_photo_with_a_second_image_is_sent_as_the_photo(etm, tmp_path, image):
+    # Phone cameras store a gain or depth map as a second image in the JPEG (MPO); only the photo is sent.
+    photo = tmp_path / "photo.jpg"
+    Image.new("RGB", (400, 300), "red").save(photo, "MPO", save_all=True, append_images=[Image.new("RGB", (100, 75))])
+    add(HIKING, 1, media_type="Document", photo="photo")
+    model = FakeModel()
+
+    make_digest(tmp_path, FakeBot(image, files={"id-photo": photo}), model).preview(CHAT, "5", DAY)
+
+    [sent] = sent_images(model.requests[0])
+    assert sent.size == (400, 300) and sent.convert("RGB").getpixel((200, 150))[0] > 200
+
+
 def test_a_meme_sent_again_as_another_file_is_sent_once_and_distinct_pictures_each_once(etm, tmp_path, image):
     files = {
         "id-meme": meme(tmp_path / "meme.png", (100, 100, 400, 300)),

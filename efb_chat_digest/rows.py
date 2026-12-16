@@ -226,7 +226,8 @@ def _still(data: bytes) -> Image.Image | None:
         except UnidentifiedImageError:
             image = Image.open(io.BytesIO(_middle_frame(data)))
         with image:
-            image.seek(getattr(image, "n_frames", 1) // 2)
+            if image.format in ("GIF", "PNG", "WEBP"):  # animated kinds; a phone photo's second image is no frame
+                image.seek(getattr(image, "n_frames", 1) // 2)
             image.thumbnail(IMAGE_SIZE)
             if image.mode in ("RGBA", "LA", "P"):
                 rgba = image.convert("RGBA")

@@ -170,7 +170,9 @@ Topic-day, at a size where screenshot text and meme captions can be read, whethe
   and video stickers. An animation or GIF is sent as one still: its middle frame. Why the middle: in 10 sampled
   animations it showed the content at least as well as the first frame and clearly better in 6 (first frames are often
   black or blank, and captions such as "周五周五敲锣打鼓" appear mid-clip). GIF frames come from Pillow; a file Pillow
-  cannot open (MP4, WebM) gets its frame from `ffprobe` and `ffmpeg`. The kind is read from the bytes, not the MIME type
+  cannot open (MP4, WebM) gets its frame from `ffprobe` and `ffmpeg`. Only GIF, PNG and WebP are seeked: a phone photo
+  sent as a file often carries a second image (an HDR gain map or depth map; 16 of 200 sampled JPEG files), and the
+  photo itself is sent. The kind is read from the bytes, not the MIME type
   ETM records: for an animation or video sticker sent from Telegram, ETM records `image/gif` (its converted copy) while
   the file id still names Telegram's MP4 or WebM, as all 10 video sticker rows of 2026-11-16 to 12-15 do. The prompt asks the model to take what a picture shows (scene and the text in it)
   as part of the conversation whether or not anyone writes about it.
@@ -382,11 +384,11 @@ Measured as non-blank lines that are not comments, docstrings included:
 |---|---|---:|
 | `__init__.py` | config, thread, schedule, state, rendering, sending, overview, `/digest` command, switches | 333 |
 | `model.py` | parts, model calls, spend | 221 |
-| `rows.py` | reading rows, Topic resolution, aggregates, link cards, pictures: fetch, frame, dedup, resize | 216 |
+| `rows.py` | reading rows, Topic resolution, aggregates, link cards, pictures: fetch, frame, dedup, resize | 217 |
 | `web.py` | web page | 110 |
 | `history.py` | history file and its reader | 29 |
-| **plugin code** (851 without docstrings) | | **909** |
-| tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge) | | 773 |
+| **plugin code** (852 without docstrings) | | **910** |
+| tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge) | | 781 |
 | README (install, enable, dry run, web page) | | 97 |
 
 Proposed, not built:
