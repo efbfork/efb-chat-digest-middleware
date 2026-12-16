@@ -52,6 +52,8 @@ NOTE = """下面是一天群聊记录的第 {} 部分（共 {} 部分），格�
 
 CHECK = """下面是一天群聊的分段笔记，和根据这些笔记写成的总结。笔记里的消息编号（m12 这样的）就是总结引用用的编号。
 请找出笔记里讨论过、但总结里完全没有提到的主题。总结里已经写过的主题，即使笔记里有更多细节，也不算漏。只回复漏掉的主题：每个主题一个简短分句，格式“主题名：一句话（引用）”，引用写成 [两三个词的说明](m12) 的形式，使用笔记里的消息编号，每个主题附上它自己的引用，不要写“引用1”这样的序号；分句之间用“；”隔开，不要序号，不要开头语和解释，不要用其他格式。如果没有漏掉的主题，只回复“无”，不要写引用。"""
+# A day of one call has no notes: the check reads the day's own messages, which the day's call already read.
+CHECK_ON_MESSAGES = CHECK.replace("分段笔记", "群聊记录").replace("笔记", "记录")
 CHECK_EFFORT = "high"
 CLOSING = re.compile(r"(?m)^\s*(?:\d+\.\s*)?另外[:：]")
 
@@ -126,7 +128,15 @@ class Model:
         """``tally``, if given, is filled with the tokens, cost and status of every call made for this summary."""
         parts = split_parts(rows)
         if len(parts) == 1:
-            return self._call(SUMMARY, self._content(rows, load_image), self._estimate(rows), tally)
+            content, estimate = self._content(rows, load_image), self._estimate(rows)
+            final = self._call(SUMMARY, content, estimate, tally)
+            # The check goes to the same instructions as a later turn after the day's messages and the summary.
+            earlier = [
+                {"role": "user", "content": content},
+                {"role": "assistant", "content": [{"type": "output_text", "text": final}]},
+            ]
+            check = [{"type": "input_text", "text": CHECK_ON_MESSAGES}]
+            return self._with_missed(final, tally, SUMMARY, check, estimate + len(final) + INSTRUCTION_TOKENS, earlier)
         notes = []
         for number, part in enumerate(parts, 1):
             note = self._call(
@@ -149,23 +159,26 @@ class Model:
             len(text) + INSTRUCTION_TOKENS,
             tally,
         )
-        return self._with_missed(text, final, tally)
+        check = [{"type": "input_text", "text": f"笔记：\n{text}\n\n总结：\n{final}"}]
+        return self._with_missed(final, tally, CHECK, check, len(text) + len(final) + INSTRUCTION_TOKENS)
 
-    def _with_missed(self, notes: str, final: str, tally: dict | None) -> str:
-        """One more call asks which subjects of the notes the final left out and adds them to its closing point.
+    def _with_missed(
+        self,
+        final: str,
+        tally: dict | None,
+        instructions: str,
+        content: list[dict],
+        estimate: int,
+        earlier: list[dict] | None = None,
+    ) -> str:
+        """One more call asks which subjects of the day the final left out and adds them to its closing point.
 
         The call fails or comes back empty without costing the summary: the final is posted as it is.
         """
         if final.endswith(CUT_NOTE):
             return final
         try:
-            missed = self._call(
-                CHECK,
-                [{"type": "input_text", "text": f"笔记：\n{notes}\n\n总结：\n{final}"}],
-                len(notes) + len(final) + INSTRUCTION_TOKENS,
-                tally,
-                effort=CHECK_EFFORT,
-            )
+            missed = self._call(instructions, content, estimate, tally, effort=CHECK_EFFORT, earlier=earlier)
         except (httpx.HTTPError, ValueError):  # including a reply with no text
             log.exception("The check for missed subjects failed; the summary is posted as it is")
             return final
@@ -219,12 +232,14 @@ class Model:
         tally: dict | None = None,
         note: bool = False,
         effort: str | None = None,
+        earlier: list[dict] | None = None,
     ) -> str:
         """One call, retried on transient errors; its cost is added to the month's spend.
 
         A reply the model cut off at its own limit gets the cut marker and an empty reply is an error, except for a
         ``note``: only the final call reads it, which goes on without an empty one. ``effort`` replaces the
-        configured reasoning effort for this call (a config without reasoning stays without).
+        configured reasoning effort for this call (a config without reasoning stays without). ``earlier`` are the turns
+        that come before ``content``.
         """
         month = datetime.datetime.now(BEIJING).strftime("%Y-%m")
         worst = (estimate * self.prices["input"] + NO_USAGE_OUTPUT_TOKENS * self.prices["output"]) / 1e6
@@ -232,7 +247,7 @@ class Model:
             body = {
                 "model": self.name,
                 "instructions": instructions,
-                "input": [{"role": "user", "content": content}],
+                "input": [*(earlier or []), {"role": "user", "content": content}],
                 "store": False,
             }
             if self.reasoning_effort:

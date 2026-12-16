@@ -16,8 +16,9 @@ Topic's summary. Everything is off until an ETM admin types `/digest on` (see [S
   only (no loopback or private network, also after a redirect), with short timeouts, the first 256 KB, no cookies.
 - Calls an OpenAI-compatible Responses API (`POST <base_url>/responses`) with `httpx`; no OpenAI SDK.
 - Adds up what each call cost (from the `usage` the API returns) per month; it does not stop at any amount.
-- Cost measured on four switched-on chats (about 36,000 rows a month): about 2 USD a month, at most about 4
-  (details in the design notes, section 6).
+- Cost on four switched-on chats (about 36,000 rows a month): about 2 USD a month, at most about 4, measured before
+  the check on single-call days (below), which adds up to the day's own cost: expect 3 to 4 USD, at most about 7
+  (an estimate from the runs in the design notes, section 6, not a month's record).
 - Remembers what it posted in `state.json`, so a restart never posts the same summary twice.
 - Keeps every summary it produced in `history.jsonl` and shows them on a local web page.
 
@@ -65,8 +66,10 @@ supported by this Codex model"). For those, set `reasoning_effort: null`; the re
 
 The plugin sends no output limit, so the model's reasoning does not use up room the summary needs; reasoning is still
 paid as output. A long day is cut into as few parts as fit 49,000 tokens, of about equal size, summarized from
-notes on each part, and one more call then adds most of the subjects the summary left out to its last point (“另外：”). A reply that the model
-itself cuts off is logged as an error and posted with a line saying it was cut (a cut note is passed on to the final
+notes on each part. One more call then adds most of the subjects the summary left out to its last point (“另外：”),
+for a day of one call too. There it reads the day's messages again, pictures included, and costs 60 to 100% of the
+day's call: 0.005 to 0.007 USD on days of 42,000 to 49,000 tokens, 0.0006 to 0.0013 on days of 3,000 to 9,000. A reply
+that the model itself cuts off is logged as an error and posted with a line saying it was cut (a cut note is passed on to the final
 call without that line, and an empty note is left out).
 
 Every call is priced from the `usage` in the response, and a response without `usage` is counted at a stated bound:

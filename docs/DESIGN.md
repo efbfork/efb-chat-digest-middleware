@@ -170,7 +170,8 @@ rates was estimated at 67,000 and cut in two, with each half's note held to a sh
 worst-case cost and wrong for sizing a call. It does not call a token-counting endpoint first; the real counts come back
 in each answer's `usage` and are what the month's spend records.
 
-- A Topic-day that fits in one call is summarized in one call.
+- A Topic-day that fits in one call is summarized in one call, and a check call then looks for subjects it left out
+  (below).
 - Otherwise rows are cut, in time order, into as few parts of up to 49,000 tokens as fit, as even as they can be: the
   plugin uses the smallest part size that needs no more parts. Cut at the limit instead, the last part could hold a
   single row and a note on almost nothing. Each part gets a note call that lists every discussion, with
@@ -195,10 +196,26 @@ in each answer's `usage` and are what the month's spend records.
   the cut notice is not checked. On the 436-row day and a 411-row day (4 runs, real model, nothing posted) the
   summaries missed 5, 1, 2 and 7 subjects of their notes before the check and 0, 0, 1 and 0 after it (read against the
   notes, not counted by keyword); the check repeated a subject already written in 1 of the 4 runs. It costs 0.0018 to
-  0.0029 USD, 12 to 27% on top of the day's other calls.
+  0.0029 USD, 12 to 27% on top of the day's other calls. On a single-call day it costs 0.0051 to 0.0070 USD on days of
+  42,000 to 49,000 tokens, 90 to 103% of the day's call at list price (the day's own call was a cache hit in these
+  runs, so the recorded day cost 0.0018 to 0.0024), and 0.0006 to 0.0013 USD (62 to 75%) on days of 3,000 to 9,000 tokens: it reads
+  the whole day again and writes 500 to 3,800 tokens, reasoning at `high` included.
   Asking the check in one more sentence not to list a subject the summary already writes about in other words or with other
   messages did not lower the repeats on 7 saved pairs (2 samples each, 1 clear repeat in 14 replies either way), still did not
   find one small subject and cost 15% more, so the wording stays.
+  A single-call day gets the same check, since it too leaves out small subjects (2 of 18 reference subjects on the
+  82-row day). It has no notes to read, so the check is a later turn of the day's own conversation: the day's call's
+  instructions and messages (pictures included), the summary as the model's answer, then the check wording with
+  “群聊记录” and “记录” where it says “分段笔记” and “笔记”. On the same summaries, the check wording with the messages
+  and the summary in one turn, pictures or not, found none of the 4 absent reference subjects in 2 runs and this form
+  found 3; the gateway did not reuse the day's cached prefix for it (0 cached tokens in every check
+  call). In 6 real runs (3 each on the 82-row day and a 118-row day, nothing posted) the 82-row day lost 5, 1 and 2
+  reference subjects before the check and 1, 0 and 0 after it; on the 118-row day, with no reference list, the check
+  added 2 or 3 subjects each run (two in all 3 runs), each found in the rows. Repeats of a subject the summary already
+  wrote: 1 clear one, and 1 pair of overlapping clauses within a check, in 6 runs; no citation key outside the day's
+  rows and no “引用N” label. One reply came as 9 separate paragraphs instead of one run of clauses, so only the first
+  of them starts with “另外：”. On three small days (15 to 18 rows) the check found one trivial subject, then nothing
+  twice.
 - Every summary call, single-call days included, is told to label each citation with a few words on what it cites.
   With the reference's `[引用1](m12)` wording it labelled every citation "引用N" in 2 of the 3 runs with the paragraph
   above on a real 436-row day (90 of 90 in one); with this wording, 0 of 138 in 2 runs. On an 81-row single-call
@@ -281,9 +298,11 @@ reasoning is output); the cost is the `usage` the plugin recorded.
   ones (17 rows: 0.0017 USD). A group overview cost 0.00028 USD. Output, reasoning included, varies most from run
   to run: a prediction from the rows and measured output ratios was 20% high for one day (0.0239 against 0.0198 USD recorded), within
   0.73 to 1.45 times per Topic-day.
-- **Month for these four chats: about 2 USD** (35,921 rows at 5.4e-5 plus 74 overviews at 0.0003); about 1.4 USD by the
+- **Month for these four chats: about 2 USD before the check on single-call days** (35,921 rows at 5.4e-5 plus 74 overviews at 0.0003); about 1.4 USD by the
   prediction scaled to the recorded day and 3.6 USD at 1.0e-4 per row, the highest seen. A mean day is about 0.065 USD, the busiest
-  day about 0.11 (at most 0.20). The 50 USD target is more than ten times the high figure.
+  day about 0.11 (at most 0.20). The check on single-call days costs up to the day's own call again (see its
+  measurement above), so these figures at most double: about 3 to 4 USD a month, at most about 7, an estimate and not
+  a month's record. The 50 USD target is still seven times the high figure.
 - Pictures raise input, not cost in proportion: against the 512 px, `detail: low` setting (216 tokens each), the same
   Topic-day sent about 19 to 20% more input tokens where pictures dominate and 80% more on a 13-row Topic-day with
   8 pictures; cost changed by -13% to +19% (one sample per version, inside run-to-run noise). Pictures were about 39% of
@@ -382,7 +401,7 @@ are never written.
 **History.** `Digest._post` appends one JSON line to `<data dir>/history.jsonl` for every summary it produces, real
 or dry run, Topic summary or overview: day, chat, Topic id and name, the rendered HTML (its messages joined), the
 first message's id (null for a dry run or a failed first send), `dry_run`, the time, and `usage`: the sum over every
-model call behind the summary (a long day's notes, its final call and its check call count together) of calls, input, cached, output
+model call behind the summary (a long day's notes, its final call and its check call, or a short day's call and its check call, count together) of calls, input, cached, output
 and reasoning tokens, cost and how many replies were cut off. A call that was charged but left no usage (a
 transport error after the request was sent, a reply without `usage`) counts as a call with no tokens, at the cost
 charged to the month's spend, and as cut. The journal keeps only errors, so this is where a summary's cost and cut replies
@@ -455,13 +474,13 @@ Measured as non-blank lines that are not comments, docstrings included:
 | file | holds | lines |
 |---|---|---:|
 | `__init__.py` | config, thread, schedule, state, rendering, sending, overview, `/digest` command, switches | 335 |
-| `model.py` | parts, model calls, check call, spend | 258 |
+| `model.py` | parts, model calls, check call, spend | 270 |
 | `rows.py` | reading rows, Topic resolution, aggregates, link cards, pictures: fetch, frame, dedup, resize; shared links | 365 |
 | `web.py` | web page | 110 |
 | `history.py` | history file and its reader | 29 |
-| **plugin code** (1,027 without docstrings) | | **1,097** |
-| tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge, a local web server for links) | | 941 |
-| README (install, enable, dry run, web page) | | 113 |
+| **plugin code** (1,038 without docstrings) | | **1,109** |
+| tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge, a local web server for links) | | 963 |
+| README (install, enable, dry run, web page) | | 116 |
 
 Proposed, not built:
 

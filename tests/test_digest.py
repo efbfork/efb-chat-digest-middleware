@@ -68,6 +68,14 @@ class FakeBot:
         return SimpleNamespace(message_id=900 + len(self.sent))
 
 
+def is_check(request):
+    """A check call: asked of notes under its own instructions, or of a day's messages as the last turn after them."""
+    return (
+        "找出笔记里讨论过" in request["instructions"]
+        or "找出记录里讨论过" in request["input"][-1]["content"][0]["text"]
+    )
+
+
 class FakeModel:
     def __init__(self, input_tokens=1000, answer=ANSWER, missed="无"):
         self.requests, self.input_tokens, self.answer, self.missed = [], input_tokens, answer, missed
@@ -75,7 +83,7 @@ class FakeModel:
     def __call__(self, request):
         self.requests.append(json.loads(request.content))
         instructions = self.requests[-1]["instructions"]
-        checking = "找出笔记里讨论过" in instructions
+        checking = is_check(self.requests[-1])
         answer = OVERVIEW if "全群概览" in instructions else self.missed if checking else self.answer
         return httpx.Response(
             200,
@@ -275,7 +283,7 @@ def test_day_posts_each_topic_and_an_overview_with_only_known_links(etm, tmp_pat
     overview_post = bot.sent[2][2]  # links to the two Topic summaries just posted
     assert '<a href="https://t.me/c/1234567890/5/901">[爬山群]</a>' in overview_post
     assert '<a href="https://t.me/c/1234567890/7/902">[桌游群]</a>' in overview_post
-    assert "t1 《爬山群》" in request_text(model.requests[2]) and "t2 《桌游群》" in request_text(model.requests[2])
+    assert "t1 《爬山群》" in request_text(model.requests[4]) and "t2 《桌游群》" in request_text(model.requests[4])
 
 
 def test_a_long_answer_is_cut_between_lines_into_messages_under_the_limit_and_nothing_is_lost():
@@ -570,7 +578,7 @@ def test_restart_mid_day_does_not_post_again(etm, tmp_path, image):
     make_digest(tmp_path, bot, model).run_day(DAY)
 
     assert [thread for _, thread, _ in crashing.sent + bot.sent] == [5, 7, None]
-    assert len(model.requests) == 2  # Topic 7 again (its post never happened) and the overview
+    assert len(model.requests) == 3  # Topic 7 again (its post never happened), its check and the overview
 
 
 def test_long_topic_day_is_cut_into_parts_of_at_most_49k_tokens(etm, tmp_path, image):
@@ -622,7 +630,7 @@ def test_a_day_whose_characters_exceed_the_part_size_but_whose_tokens_fit_is_one
     model = FakeModel()
     make_digest(tmp_path, FakeBot(image), model).run_day(DAY)
 
-    assert len(model.requests) == 1
+    assert len(model.requests) == 2  # the day's call and its check
 
 
 def test_message_keys_written_as_plain_text_after_several_parts_still_become_links(etm, tmp_path, image):
@@ -647,7 +655,7 @@ def test_reasoning_is_sent_by_default_and_left_out_when_null(etm, tmp_path, imag
     make_digest(tmp_path, FakeBot(image), default).run_day(DAY)
     make_digest(tmp_path / "gateway", FakeBot(image), gateway, reasoning_effort=None).run_day(DAY)
 
-    assert {request["reasoning"]["effort"] for request in default.requests} == {"medium"}
+    assert {request["reasoning"]["effort"] for request in default.requests if not is_check(request)} == {"medium"}
     assert gateway.requests and all("reasoning" not in request for request in gateway.requests)
 
 
@@ -710,17 +718,17 @@ def test_a_reply_cut_off_by_the_model_is_logged_as_an_error_and_still_used_with_
 LONG_DAY = [Row(key=f"m{n}", link=None, text="长" * 40000) for n in (1, 2)]  # two parts: notes, a final call, a check
 
 
-def summarize_with_check(final, missed, status="completed"):
+def summarize_with_check(final, missed, status="completed", rows=LONG_DAY):
     bodies = []
 
     def handler(request):
         bodies.append(json.loads(request.content))
-        checking = "找出笔记里讨论过" in bodies[-1]["instructions"]
+        checking = is_check(bodies[-1])
         if checking and isinstance(missed, int):
             return httpx.Response(missed)
         return reply(text=missed if checking else final, status=status if checking else "completed")(request)
 
-    return make_model(handler).summarize(LONG_DAY, lambda row: None), bodies
+    return make_model(handler).summarize(rows, lambda row: None), bodies
 
 
 @pytest.mark.parametrize(
@@ -747,6 +755,19 @@ def test_a_subject_the_check_finds_missing_goes_into_the_one_closing_point(final
     assert posted == expected and posted.count("另外：") == 1
     assert "总结：\n" + final in request_text(bodies[-1]) and bodies[-1]["reasoning"] == {"effort": "high"}
     assert {body["reasoning"]["effort"] for body in bodies[:-1]} == {"medium"}
+
+
+def test_a_day_of_one_call_is_checked_as_a_later_turn_of_the_same_conversation():
+    final = "本日群聊总结如下：\n\n1. 爬山 [山](m1)"
+    rows = [Row(key="m1", link=None, text="周六去爬山"), Row(key="m2", link=None, text="快递丢了一件")]
+    posted, [day, check] = summarize_with_check(final, "快递丢件：一件没找到。[快递](m2)", rows=rows)
+
+    assert posted == final + "\n\n另外：快递丢件：一件没找到。[快递](m2)"
+    assert check["instructions"] == day["instructions"] and check["reasoning"] == {"effort": "high"}
+    [first, summary, question] = check["input"]
+    assert first == day["input"][0] and "快递丢了一件" in request_text({"input": [first]})
+    assert summary == {"role": "assistant", "content": [{"type": "output_text", "text": final}]}
+    assert question["role"] == "user" and "找出记录里讨论过" in request_text({"input": [question]})
 
 
 @pytest.mark.parametrize("missed", ["无", "", 400], ids=["nothing missed", "empty reply", "failed call"])
@@ -844,7 +865,7 @@ def test_spending_past_the_old_monthly_limit_does_not_stop_summaries(etm, tmp_pa
     digest.state["stopped"] = month  # what an older version left in state.json
     digest.run_day(DAY)
 
-    assert len(bot.sent) == 3 and len(model.requests) == 3
+    assert len(bot.sent) == 3 and len(model.requests) == 5
     assert digest.state["spend"][month] > 1000.0
 
 
@@ -958,7 +979,9 @@ def test_page_shows_real_and_dry_run_summaries_escaped_on_loopback_only(pages):
 
 def test_page_shows_the_calls_behind_each_summary_and_still_renders_an_old_record(pages, tmp_path):
     day = fetch(pages, "/day/2026-12-14")[1]
-    assert day.count("1 call(s), 1,000 tokens in (0 cached), 100 out (40 reasoning), 0.00015 USD") == 6
+    # a Topic's day with its check, and the overviews
+    assert day.count("2 call(s), 2,000 tokens in (0 cached), 200 out (80 reasoning), 0.00030 USD") == 4
+    assert day.count("1 call(s), 1,000 tokens in (0 cached), 100 out (40 reasoning), 0.00015 USD") == 2
 
     old = {"day": "2026-12-01", "chat": CHAT, "thread": "5", "name": "旧话题", "overview": False, "html": "旧的总结"}
     add_history(tmp_path / "data", {**old, "posted_id": None, "dry_run": True, "time": "2026-12-02T00:30:00"})
@@ -1052,7 +1075,7 @@ def test_on_in_a_topic_posts_only_its_yesterday_once_and_off_stops_it(etm, tmp_p
     assert digest.state["done"] is False  # the daily run still covers whatever else is switched on
     digest.run_day(DAY)  # the daily run
 
-    assert posts(bot) == [(7, False), (7, True), (7, False)] and len(model.requests) == 1
+    assert posts(bot) == [(7, False), (7, True), (7, False)] and len(model.requests) == 2
     assert "现在开始总结 2026-12-14 超过 10 条消息的 1 个 Topic" in bot.sent[0][2]
     assert "2026-12-14 的总结已经发过了" in bot.sent[2][2]
     say(app, "/digest on", thread="9")  # a DM Topic: its rows are never read
@@ -1097,7 +1120,7 @@ def test_on_in_general_after_single_topics_still_posts_that_days_overview(etm, t
     say(app, "/digest on")  # the overview is out now
 
     assert posts(bot) == [(5, False), (5, True), (7, False), (7, True), (None, False), (None, True), (None, False)]
-    assert "再发全群概览" in bot.sent[4][2] and len(model.requests) == 3
+    assert "再发全群概览" in bot.sent[4][2] and len(model.requests) == 5
     assert "2026-12-14 的总结已经发过了" in bot.sent[6][2]
 
 
@@ -1196,4 +1219,4 @@ def test_preview_returns_the_messages_of_one_topic_day_without_posting_them(etm,
 
     assert len(messages) == 1 and "周末去爬山" in messages[0]
     assert '<a href="https://t.me/c/1234567890/5/100">[引用1]</a> [编造]' in messages[0]
-    assert len(model.requests) == 1 and bot.sent == []
+    assert len(model.requests) == 2 and bot.sent == []
