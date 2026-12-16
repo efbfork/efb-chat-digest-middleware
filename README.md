@@ -10,7 +10,10 @@ Topic's summary. Everything is off until an ETM admin types `/digest on` (see [S
   private chats and chats of unknown type are left out.
 - Pictures (photos, stickers, image files, and GIFs and animations as their middle frame) are shrunk to 768×768 and
   sent with `detail: high`, once per Topic-day: a repeat (same file, same bytes, or the same meme sent again as a new
-  file) becomes a note that points to the first. Animated `.tgs` stickers become a `[动图]` placeholder.
+  file) becomes a note that points to the first. Animated `.tgs` stickers become a `[动图]` placeholder. A QQ picture
+  the bridge failed to download, and the URL of a picture, are left out of the text.
+- A link sent on its own gets its page's title and description, fetched once per Topic-day from public addresses
+  only (no loopback or private network, also after a redirect), with short timeouts, the first 256 KB, no cookies.
 - Calls an OpenAI-compatible Responses API (`POST <base_url>/responses`) with `httpx`; no OpenAI SDK.
 - Adds up what each call cost (from the `usage` the API returns) per month; it does not stop at any amount.
 - Remembers what it posted in `state.json`, so a restart never posts the same summary twice.

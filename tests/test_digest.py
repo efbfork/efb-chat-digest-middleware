@@ -14,6 +14,7 @@ import re
 import socket
 import subprocess
 import threading
+import time
 from types import SimpleNamespace
 
 import httpx
@@ -28,10 +29,10 @@ from telegram.ext import Application, MessageHandler, TypeHandler, filters
 from telegram.request import HTTPXRequest
 
 import efb_chat_digest
-from efb_chat_digest import ChatDigestMiddleware, Digest, _linked, render, utf16_len
+from efb_chat_digest import ChatDigestMiddleware, Digest, _linked, render, rows, utf16_len
 from efb_chat_digest.history import add_history, read_history
 from efb_chat_digest.model import CUT_NOTE, PART_TOKENS, TEXT_RATE, Model, split_parts
-from efb_chat_digest.rows import Row, load_image, read_day
+from efb_chat_digest.rows import Row, load_image, read_day, read_links
 from efb_chat_digest.web import serve
 
 CHAT = "-1001234567890"
@@ -413,6 +414,127 @@ def test_image_download_logs_no_bot_token(tmp_path, image, caplog):
         server.server_close()
 
     assert "SECRET-TOKEN" not in caplog.text
+
+
+def test_a_picture_that_failed_to_download_and_picture_urls_are_left_out_of_the_text(etm):
+    card = "[QQ小程序]新歌\n\n新歌\n\nhttps://www.bilibili.com/video/BV1\n\nhttps://qq.ugcimg.cn/v1/cover"
+    children = [("a1", "Bob", "00:01", "看这个", "active"), ("a2", "Bob", "00:02", "[Image download failed]", "active")]
+    add(HIKING, 1, misc=aggregate([*children, ("a3", "Dan", "00:03", card, "active")]))
+    [topic] = read_day(CHAT, DAY)
+
+    text = topic.rows[0].text
+    assert text.startswith("Bob: 00:01\n看这个\n\nDan: 00:03\n[QQ小程序]新歌")  # Bob's 00:02 is gone entirely
+    assert "https://www.bilibili.com/video/BV1" in text and "ugcimg" not in text and "download failed" not in text
+
+
+PAGE = (
+    '<html><head><meta charset="utf-8"><title>官方门户 - 首页</title>'
+    '<meta property="og:title" content="应答组 RE-SPONSE | 官方门户">'
+    '<meta name="description" content="原创音乐、PV 与数字企划"></head><body>…</body></html>'
+)
+PUBLIC = "93.184.215.14"  # a global address the tests resolve names to; connections to it reach the local server
+
+
+@pytest.fixture
+def site(monkeypatch):
+    """A local web server reached through the names *.example; it records every path asked for."""
+    requests = []
+
+    class Site(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            try:
+                if self.path == "/slow":
+                    time.sleep(3)
+                if self.path == "/away":
+                    self.send_response(302)
+                    self.send_header("Location", f"http://127.0.0.1:{server.server_port}/page")
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                if self.path == "/big":
+                    self.wfile.write(b" " * 300_000 + PAGE.encode())
+                elif self.path == "/drip":
+                    for _ in range(30):
+                        self.wfile.write(b" ")
+                        self.wfile.flush()
+                        time.sleep(0.1)
+                    self.wfile.write(PAGE.encode())
+                else:
+                    self.wfile.write(PAGE.encode())
+            except OSError:
+                pass  # the reader hung up
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    resolve, connect, connected = socket.getaddrinfo, socket.create_connection, []
+    names = {"site.example": [PUBLIC], "inside.example": ["10.0.0.1"], "mixed.example": [PUBLIC, "10.0.0.1"]}
+
+    def getaddrinfo(host, port, *args, **kwargs):
+        if host not in names:
+            return resolve(host, port, *args, **kwargs)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port)) for address in names[host]]
+
+    def create_connection(address, *args, **kwargs):
+        connected.append(address[0])
+        return connect(("127.0.0.1", server.server_port) if address[0] == PUBLIC else address, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    monkeypatch.setattr(socket, "create_connection", create_connection)
+    yield SimpleNamespace(requests=requests, connected=connected, port=server.server_port)
+    server.shutdown()
+    server.server_close()
+
+
+def test_a_link_sent_alone_is_read_once_and_its_title_reaches_the_model(etm, tmp_path, image, site):
+    busy_day()
+    add(HIKING, 20, "http://site.example/page#album")
+    add(HIKING, 21, "看看 http://site.example/other")  # the sender says what it is
+    links = [
+        ("b1", "Bob", "00:22:01", "http://site.example/page", "active"),
+        ("b2", "Dan", "00:22:05", "https://www.bilibili.com/video/BV1", "active"),  # a host left alone
+        ("b3", "Dan", "00:22:09", "http://site.example/login?ticket=1", "active"),  # may sign someone in
+    ]
+    add(HIKING, 22, misc=aggregate(links))
+    model = FakeModel()
+    make_digest(tmp_path, FakeBot(image), model).run_day(DAY)
+
+    text = request_text(model.requests[0])
+    note = "[网页标题：应答组 RE-SPONSE | 官方门户；简介：原创音乐、PV 与数字企划]"
+    assert f"http://site.example/page#album\n{note}" in text
+    assert f"Bob: 00:22:01\nhttp://site.example/page\n{note}\n\nDan: 00:22:05" in text
+    assert text.count(note) == 2 and site.requests == ["/page"]
+
+
+def test_a_link_to_a_private_address_or_redirected_to_one_is_not_fetched(site):
+    urls = [
+        f"http://127.0.0.1:{site.port}/page",
+        "http://inside.example/page",
+        "http://mixed.example/page",  # one of its addresses is private
+        "http://site.example/away",  # redirects to this host's loopback
+    ]
+    topic = [Row(f"m{n}", None, f"Bob: 00:0{n}\n{url}") for n, url in enumerate(urls)]
+    read_links(topic)
+
+    assert [row.text.split("\n")[1:] for row in topic] == [[url] for url in urls]
+    assert site.connected == [PUBLIC] and site.requests == ["/away"]
+
+
+def test_a_page_is_read_only_up_to_its_size_and_time_limits(site, monkeypatch):
+    monkeypatch.setattr(rows, "LINK_DEADLINE", 1)
+    paths = ["/big", "/drip", "/slow", "/page"]
+    topic = [Row(f"m{n}", None, f"Bob: 00:0{n}\nhttp://site.example{path}") for n, path in enumerate(paths)]
+    started = time.monotonic()
+    read_links(topic)
+
+    assert ["网页标题" in row.text for row in topic] == [False, False, False, True]
+    assert time.monotonic() - started < 4  # two pages that would take 3 s each are cut at 1 s
 
 
 def test_restart_mid_day_does_not_post_again(etm, tmp_path, image):

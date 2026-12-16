@@ -26,7 +26,7 @@ from telegram.ext import ApplicationHandlerStop, CommandHandler, filters
 
 from .history import add_history
 from .model import Model
-from .rows import BEIJING, Row, Topic, load_image, message_link, read_day, read_pictures
+from .rows import BEIJING, Row, Topic, load_image, message_link, read_day, read_links, read_pictures
 from .web import serve
 
 __version__ = "0.1.0"
@@ -293,6 +293,7 @@ class Digest:
         usage: dict = {}
         try:
             read_pictures(topic.rows, self.bot_manager)
+            read_links(topic.rows)
             answer = self.model.summarize(topic.rows, self.load_image, usage)
         except Exception:
             log.exception("Summary of chat %s Topic %s failed", chat, topic.thread)
@@ -345,6 +346,7 @@ class Digest:
         """Summarize one Topic-day and return the messages without posting them (spend is still recorded)."""
         topic = next(topic for topic in read_day(chat, day) if topic.thread == thread)
         read_pictures(topic.rows, self.bot_manager)
+        read_links(topic.rows)
         answer = self.model.summarize(topic.rows, self.load_image)
         return render(self.config["model"], answer, {row.key: row.link for row in topic.rows})
 

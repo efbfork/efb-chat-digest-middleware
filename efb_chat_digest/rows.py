@@ -5,16 +5,23 @@ from __future__ import annotations
 import base64
 import datetime
 import hashlib
+import http.client
 import io
+import ipaddress
 import logging
 import pickle
 import re
+import socket
+import ssl
+import string
 import subprocess
 import tempfile
+import time
 import urllib.request
 from dataclasses import dataclass, field
+from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, quote, urljoin, urlsplit
 
 from efb_telegram_master.db import MsgLog, SlaveChatInfo, TopicAssoc, database
 from efb_telegram_master.db_runtime import connection_scope
@@ -29,6 +36,23 @@ PLACEHOLDERS = {"Video": "[视频]", "Video_note": "[视频]", "Voice": "[语音
 IMAGE_SIZE = (768, 768)
 SAME_LOOK_BITS = 1  # pictures whose difference hashes differ in at most this many bits are the same picture
 CQ_IMAGE = re.compile(r"\[CQ:image,[^\]]*\]")
+# A QQ picture that failed to download, and a picture's URL: the model would describe a picture it never saw.
+UNSEEN_PICTURE = re.compile(
+    r"\[Image download failed\]|https?://[^\s/]*(?:ugcimg\.cn|photo\.store\.qq\.com|qzonestyle\.gtimg\.cn|hdslb\.com)\S*"
+)
+# Links are read only from a message that is nothing but URLs; a message is a "Name: HH:MM(:SS)" line and its body.
+MESSAGE_START = re.compile(r"^(?=[^\n]*: \d\d:\d\d(?::\d\d)?$)", re.MULTILINE)
+# Pages that refuse this host (412 from bilibili), sit behind a login or bot wall, or are not pages at all.
+LEAVE_ALONE = (
+    *("bilibili.com", "b23.tv", "bili2233.cn", "music.163.com/song/media/outer/url"),
+    *("xhslink.com", "weibo.com", "e.tb.cn", "club.vip.qq.com", "im.qq.com", "j.map.baidu.com", "weidian.com"),
+    *("zhihu.com", "baike.baidu.com", "nejm.org", "raybyte.cn"),
+)
+SECRET_NAME = re.compile(r"token|key|sign|auth|ticket|session|secret|passw|code|address", re.IGNORECASE)
+SECRET_VALUE = re.compile(r"(?=[\w-]*\d)(?=[\w-]*[A-Za-z])[\w-]{16,}", re.ASCII)
+LINK_TIMEOUT, LINK_DEADLINE = 5, 10  # seconds for one socket operation, and for one page with its redirects
+LINK_BYTES, REDIRECTS = 256 * 1024, 3
+USER_AGENT = "Mozilla/5.0 (compatible; link-preview)"
 
 
 @dataclass
@@ -118,15 +142,16 @@ def _body(row: MsgLog, names: dict[str, str]) -> str:
         # Each child's slice already reads "Name: HH:MM\nbody"; removed and moved children are left out.
         active = {(c["origin_uid"], c["source_id"]) for c in aggregate["children"] if c["status"] == "active"}
         encoded = aggregate["confirmed_text"].encode("utf-16-le")
-        return CQ_IMAGE.sub(
-            "[图片]",
-            "\n\n".join(
-                encoded[r["start"] * 2 : r["end"] * 2].decode("utf-16-le")
-                for r in aggregate["confirmed_ranges"]
-                if (r["origin_uid"], r["source_id"]) in active
-            ),
-        )
-    body = CQ_IMAGE.sub("[图片]", row.text or "")
+        children = [
+            (child, UNSEEN_PICTURE.sub("", child))
+            for r in aggregate["confirmed_ranges"]
+            if (r["origin_uid"], r["source_id"]) in active
+            for child in [encoded[r["start"] * 2 : r["end"] * 2].decode("utf-16-le")]
+        ]
+        # A child that held only an unseen picture is left out, its name and time too.
+        kept = [seen for child, seen in children if seen == child or seen.partition("\n")[2].strip()]
+        return CQ_IMAGE.sub("[图片]", "\n\n".join(kept))
+    body = CQ_IMAGE.sub("[图片]", UNSEEN_PICTURE.sub("", row.text or ""))
     misc = pickle.loads(bytes(row.pickle)) if row.pickle else {}
     card = misc.get("attributes")  # one MessageAttribute; only a link card has a URL
     if getattr(card, "url", None):
@@ -254,3 +279,129 @@ def _dhash(image: Image.Image) -> int:
     """64-bit difference hash: is each pixel of a 9x8 grey copy brighter than its right neighbour."""
     pixels = image.convert("L").resize((9, 8), Image.Resampling.LANCZOS).tobytes()
     return sum(1 << bit for bit in range(64) if pixels[bit + bit // 8] > pixels[bit + bit // 8 + 1])
+
+
+def read_links(rows: list[Row]) -> None:
+    """After each URL of a message that is only URLs, add its page's title and description, fetched once per
+    Topic-day. A URL with words around it already says what it is (a share card's title, the wiki bot's name)."""
+    pages: dict[str, str | None] = {}
+    start = time.monotonic()
+    for row in rows:
+        messages = MESSAGE_START.split(row.text)
+        for number, message in enumerate(messages):
+            header, _, body = message.partition("\n")
+            urls = body.split()
+            if not urls or not all(re.fullmatch(r"https?://\S+", url) for url in urls):
+                continue
+            for url in urls:
+                if url.split("#")[0] not in pages:
+                    pages[url.split("#")[0]] = _describe(url.split("#")[0])
+            body = re.sub(r"\S+", lambda url: "\n".join(filter(None, (url[0], pages[url[0].split("#")[0]]))), body)
+            messages[number] = f"{header}\n{body}"
+        row.text = "".join(messages)
+    if pages:
+        described = sum(1 for note in pages.values() if note)
+        log.info("Links: %s described of %s in %.1f s", described, len(pages), time.monotonic() - start)
+
+
+def _describe(url: str) -> str | None:
+    """The title and description of the page at ``url`` as "[网页标题：…；简介：…]", or None. The URL is never
+    logged: a link shared in a chat may be private."""
+    parts = urlsplit(url)
+    host, path = parts.hostname or "", parts.path or "/"
+    for entry in LEAVE_ALONE:
+        skip_host, _, skip_path = entry.partition("/")
+        if (host == skip_host or host.endswith("." + skip_host)) and path.startswith("/" + skip_path):
+            return None
+    if any(SECRET_NAME.search(name) or SECRET_VALUE.fullmatch(value) for name, value in parse_qsl(parts.query)):
+        return None
+    head = _Head()
+    try:
+        page = _fetch_page(url)
+        if page is None:
+            return None
+        head.feed(page)
+    except Exception as error:  # noqa: BLE001 - a page that cannot be read adds nothing
+        log.debug("Link not read (%s)", type(error).__name__)
+        return None
+    title = " ".join((head.meta.get("og:title") or head.title).split())[:80]
+    about = " ".join((head.meta.get("og:description") or head.meta.get("description") or "").split())[:150]
+    found = [f"标题：{title}"] if title else []
+    if about and about not in title:
+        found.append(f"简介：{about}")
+    return f"[网页{'；'.join(found)}]" if found else None
+
+
+def _fetch_page(url: str) -> str | None:
+    """The start of an HTML page, by GET without cookies, following at most 3 redirects. Each hop connects only to
+    an address its name resolved to, and only if every address the name has is global: a link in a chat must not
+    reach this host's own services or its private network."""
+    deadline = time.monotonic() + LINK_DEADLINE
+
+    def wait() -> float:  # each socket operation waits at most LINK_TIMEOUT, and never past the deadline
+        return max(0.01, min(LINK_TIMEOUT, deadline - time.monotonic()))
+
+    for _ in range(REDIRECTS + 1):
+        parts = urlsplit(url)
+        if parts.scheme not in ("http", "https") or not parts.hostname or time.monotonic() > deadline:
+            return None
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+        addresses = [info[4][0] for info in socket.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)]
+        if not all(ipaddress.ip_address(address).is_global for address in addresses):
+            return None
+        sock = socket.create_connection((addresses[0], port), timeout=wait())
+        try:
+            if parts.scheme == "https":
+                sock = ssl.create_default_context().wrap_socket(sock, server_hostname=parts.hostname)
+            kind = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+            connection = kind(parts.hostname, port)
+            connection.sock = sock  # already connected, to the checked address
+            target = quote(parts.path or "/", safe=string.punctuation)
+            if parts.query:
+                target += "?" + quote(parts.query, safe=string.punctuation)
+            sock.settimeout(wait())
+            connection.request("GET", target, headers={"User-Agent": USER_AGENT, "Accept": "text/html"})
+            response = connection.getresponse()
+            if response.status in (301, 302, 303, 307, 308) and response.getheader("Location"):
+                url = urljoin(url, response.getheader("Location"))
+                continue
+            if response.status != 200 or response.headers.get_content_type() != "text/html":
+                return None
+            data = b""
+            while len(data) < LINK_BYTES and time.monotonic() < deadline:
+                sock.settimeout(wait())
+                chunk = response.read1(LINK_BYTES - len(data))
+                if not chunk:
+                    break
+                data += chunk
+            meta = re.search(rb"<meta[^>]+charset=[\"']?([\w-]+)", data, re.IGNORECASE)
+            charset = response.headers.get_content_charset() or (meta and meta[1].decode()) or "utf-8"
+            try:
+                return data.decode(charset, "replace")
+            except LookupError:
+                return data.decode("utf-8", "replace")
+        finally:
+            sock.close()
+    return None
+
+
+class _Head(HTMLParser):
+    """A page's <title> and its <meta> name/property -> content (the first of each)."""
+
+    def __init__(self):
+        super().__init__()
+        self.title, self.meta, self._in_title = "", {}, False
+
+    def handle_starttag(self, tag, attrs):
+        attributes = dict(attrs)
+        self._in_title = tag == "title"
+        if tag == "meta" and attributes.get("content"):
+            name = attributes.get("property") or attributes.get("name") or ""
+            self.meta.setdefault(name.lower(), attributes["content"])
+
+    def handle_endtag(self, tag):
+        self._in_title = False
+
+    def handle_data(self, data):
+        if self._in_title:
+            self.title += data
