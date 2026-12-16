@@ -10,6 +10,7 @@ import itertools
 import json
 import logging
 import pickle
+import re
 import socket
 import threading
 from types import SimpleNamespace
@@ -26,7 +27,7 @@ from telegram.ext import Application, MessageHandler, TypeHandler, filters
 from telegram.request import HTTPXRequest
 
 import efb_chat_digest
-from efb_chat_digest import ChatDigestMiddleware, Digest
+from efb_chat_digest import ChatDigestMiddleware, Digest, _linked, render, utf16_len
 from efb_chat_digest.history import read_history
 from efb_chat_digest.model import NOTE_OUT, PART_TOKENS, SUMMARY_OUT, TEXT_RATE
 from efb_chat_digest.rows import load_image, read_day
@@ -48,8 +49,8 @@ class Crash(BaseException):
 
 
 class FakeBot:
-    def __init__(self, image_path, crash_at=None):
-        self.image_path, self.crash_at, self.sent = image_path, crash_at, []
+    def __init__(self, image_path, crash_at=None, fail_at=None):
+        self.image_path, self.crash_at, self.fail_at, self.sent = image_path, crash_at, fail_at, []
 
     def get_file(self, file_id, sender_bot_id=None):
         return SimpleNamespace(file_path=str(self.image_path))
@@ -57,6 +58,9 @@ class FakeBot:
     def send_message(self, chat_id, text, parse_mode=None, message_thread_id=None):
         if self.crash_at == len(self.sent):
             raise Crash
+        if self.fail_at == len(self.sent):
+            self.fail_at = None
+            raise RuntimeError("Topic closed")
         self.sent.append((chat_id, message_thread_id, text))
         return SimpleNamespace(message_id=900 + len(self.sent))
 
@@ -264,6 +268,54 @@ def test_day_posts_each_topic_and_an_overview_with_only_known_links(etm, tmp_pat
     assert '<a href="https://t.me/c/1234567890/5/901">[爬山群]</a>' in overview_post
     assert '<a href="https://t.me/c/1234567890/7/902">[桌游群]</a>' in overview_post
     assert "t1 《爬山群》" in request_text(model.requests[2]) and "t2 《桌游群》" in request_text(model.requests[2])
+
+
+def test_a_long_answer_is_cut_between_lines_into_messages_under_the_limit_and_nothing_is_lost():
+    links = {f"m{n}": f"https://t.me/c/2581809669/5/{578000 + n}" for n in range(1, 300)}
+    point = "大家商量周末去哪，定了九点半在山脚集合，下雨就改去室内攀岩馆"
+    usual = "\n".join(f"{n}. {point} [引用{n}](m{n}) [关键字{n}](m{n + 100})" for n in range(1, 20))
+    assert len(render("gpt-6-luna", usual, links)) == 1  # 38 links, 2,842 characters: a busy Topic-day
+
+    points = [f'{n}. 有人说 a<b & "c"，' + "讨论" * 50 + f" [引用{n}](m{n})" for n in range(1, 60)]
+    too_long = "".join(f"超长 & 一行 [引用{n}](m{n})" for n in range(1, 120))  # longer than one message
+    lines = ["本日群聊总结如下："] + points + [too_long]
+    messages = render("gpt-6-luna", "\n".join(lines), links, footer="（另有 1 个 Topic 未能生成总结）")
+
+    assert len(messages) > 3 and all(utf16_len(message) < 4096 for message in messages)
+    assert messages[0].startswith("下面由 gpt-6-luna 概括群聊信息\n<blockquote expandable>本日群聊总结如下：\n1. ")
+    bodies = [message.split("<blockquote expandable>")[1].removesuffix("</blockquote>") for message in messages]
+    sent = "\n".join(bodies).split("\n")
+    assert sent[:60] == [_linked(line, links) for line in lines[:60]]
+    assert "".join(sent[60:-1]) == _linked(too_long, links) and sent[-1] == "（另有 1 个 Topic 未能生成总结）"
+    markup = r'<a href="[^"<>]*">[^<>]*</a>|</?blockquote( expandable)?>|&(amp|lt|gt|quot|#x27);'
+    assert not any(re.search("[<>&]", re.sub(markup, "", message)) for message in messages)  # no cut tag or escape
+
+
+def test_a_long_summary_is_posted_in_order_and_known_by_its_first_message(etm, tmp_path, image):
+    busy_day()
+    answer = "\n".join(f"{n}. " + "讨论" * 300 + " [引用1](m1)" for n in range(1, 8))  # about 4,300 characters
+    bot = FakeBot(image)
+    digest = make_digest(tmp_path, bot, FakeModel(answer=answer))
+    digest.run_day(DAY)
+
+    assert [thread for _, thread, _ in bot.sent] == [5, 5, 7, 7, None]
+    assert '<a href="https://t.me/c/1234567890/5/901">[爬山群]</a>' in bot.sent[4][2]
+    assert '<a href="https://t.me/c/1234567890/7/903">[桌游群]</a>' in bot.sent[4][2]
+    assert digest.state["sent"][f"{CHAT}/5"]["id"] == 901
+    records = [json.loads(line) for line in (tmp_path / "data" / "history.jsonl").read_text().splitlines()]
+    assert [(r["thread"], r["posted_id"]) for r in records] == [("5", 901), ("7", 903), (None, 905)]
+    assert records[0]["html"] == bot.sent[0][2] + bot.sent[1][2]
+
+
+def test_a_failed_later_message_marks_the_topic_failed_and_keeps_its_first_message(etm, tmp_path, image):
+    busy_day()
+    answer = "\n".join(f"{n}. " + "讨论" * 300 for n in range(1, 8))
+    bot = FakeBot(image, fail_at=1)  # the second message of Topic 5
+    digest = make_digest(tmp_path, bot, FakeModel(answer=answer))
+    digest.run_day(DAY)
+
+    assert [thread for _, thread, _ in bot.sent] == [5, 7, 7]  # no overview: only one Topic summarized
+    assert digest.state["sent"][f"{CHAT}/5"]["ok"] is False and digest.state["sent"][f"{CHAT}/5"]["id"] == 901
 
 
 def test_image_download_logs_no_bot_token(tmp_path, image, caplog):

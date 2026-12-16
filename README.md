@@ -119,9 +119,10 @@ Topics). `?q=text` (the search box) keeps only the summaries that contain the te
 ## Files and re-runs
 
 `<profile>/chat.digest/state.json` holds the switches, the day being worked on, the message id of each summary posted
-that day, and the spending per month. `history.jsonl` next to it gets one line per message the plugin produced (day, chat,
-Topic, the message as sent, its Telegram message id, dry run or not); it is only appended to. To post yesterday's summaries again, stop EFB, delete the `day` key from `state.json`,
-and start EFB. Older days cannot be re-run.
+that day, and the spending per month. `history.jsonl` next to it gets one line per summary the plugin produced (day,
+chat, Topic, the messages as sent, the first one's Telegram message id, dry run or not); it is only appended to. A
+long summary is posted as several messages in a row. To post yesterday's summaries again, stop EFB, delete the `day`
+key from `state.json`, and start EFB. Older days cannot be re-run.
 
 When the monthly limit is reached, `state.json` gets `"stopped": "<month>"` and a warning is logged; summaries
 resume in the next Beijing month.

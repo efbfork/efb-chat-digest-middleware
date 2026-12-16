@@ -203,14 +203,15 @@ was not in the input is dropped and its label stays as plain text.
 Why: the model cannot invent or garble a link (the reference bot has to repair `tme.cat` in its answers), and keys
 are cheaper than URLs: in a test over 30 days of rows, full URLs added 2.5 M tokens, about 7% of all text.
 
-The group overview gives each Topic summary a key `t1`, `t2`, …, mapped to the link of the summary message just
-posted in that Topic (its id comes from ETM's send receipt). A point in General leads to the Topic summary, and
+The group overview gives each Topic summary a key `t1`, `t2`, …, mapped to the link of the summary's first message
+just posted in that Topic (its id comes from ETM's send receipt). A point in General leads to the Topic summary, and
 that summary leads to the messages. Telegram `t.me/c/` links work for members of the group; chats that are not
 supergroups have no such link, so their keys render as plain labels.
 
 ## 8. Output format
 
-The same shape as the reference bot: a header line, then the whole summary folded in an expandable quote.
+The same shape as the reference bot: a header line, then the whole summary folded in an expandable quote; a long
+summary takes several such messages.
 
 ```
 下面由 gpt-6-luna 概括群聊信息
@@ -230,9 +231,19 @@ The same shape as the reference bot: a header line, then the whole summary folde
   Topics could not be summarized it ends with a fixed line, `（另有 N 个 Topic 未能生成总结）`.
 - The group overview is posted only when the chat had at least two Topic summaries that day; otherwise it would
   repeat the only one.
-- Telegram allows 4,096 characters per message. A 3,000-token answer stays under that in Chinese (at most about
-  4,050 visible characters with the header, measured on answers without citations; citations shrink to `[引用n]`);
-  if a rendered summary is still longer, it is cut after the last whole point that fits and ends with `……`.
+- Length: Telegram takes 1-4,096 characters per message after entities are parsed, counted in UTF-16 units
+  ([sendMessage](https://core.telegram.org/bots/api#sendmessage)). ETM's `send_message` is stricter: a text whose
+  HTML is 4,096 characters or longer goes out as its first and last 100 characters plus an `.html` file, and
+  the cut breaks the markup. The HTML is much longer than what shows: a citation is about 55 characters of HTML
+  for 6 visible. So `render` measures each message's HTML, which bounds both limits, and keeps it under 4,096
+  UTF-16 units. A summary that does not fit goes out whole as consecutive messages, cut between lines (points),
+  each its own expandable quote, the header only on the first. A single line longer than a message (points are
+  100-300 characters, so it is not expected) is cut between characters, never inside a link or an escape.
+  Nothing is dropped. Telegram states no maximum number of links per message; the HTML limit keeps one message
+  to about 70.
+- The messages of one summary go out one after another through ETM's queue; a group takes about 20 messages a
+  minute from a bot ([FAQ](https://core.telegram.org/bots/faq#my-bot-is-hitting-limits-how-do-i-avoid-this)),
+  far above one summary per Topic a day.
 
 ## 9. Failures and re-runs
 
@@ -242,26 +253,29 @@ rewritten (write to a temp file, then rename) right after each send, each model 
 are never written.
 
 - **Restart mid-day:** the day resumes; Topics with a recorded message id are skipped, so nothing is posted twice.
-  A crash between Telegram accepting a message and the state write could repeat one summary; that window is one
-  file write.
+  The id is recorded after a summary's last message, so a crash while its messages go out, or between the last
+  one and the state write, posts that summary again from its first message; that window is the few seconds of
+  sending plus one file write.
 - **Model call fails:** timeouts, HTTP 429 and 5xx are retried up to two more times with a pause. After that the
   Topic is skipped for the day, logged, and counted in the group overview's closing line.
 - **Send fails** (no rights in that Topic or General, Topic closed): logged, recorded as failed, not retried. The
-  group overview leaves that Topic out.
+  group overview leaves that Topic out. If a later message of a long summary fails, the rest are not sent and the
+  ones already sent stay.
 - **Budget stop:** see section 6.
 - **Re-running a day:** delete that day from `state.json` and restart EFB; this works only for yesterday. Older
   days are not re-run.
 
 ## 10. History and the web page
 
-**History.** `Digest._post` appends one JSON line to `<data dir>/history.jsonl` for every message it produces, real
-or dry run, Topic summary or overview: day, chat, Topic id and name, the rendered HTML, the posted message id (null
-for a dry run or a failed send), `dry_run`, the time. It is a separate file from `state.json`: the state is the plugin's
-memory of what is done and is overwritten each day, the history is what the user reads and only grows (about 13
-messages of under 4 KB per busy chat-day, a few MB a year, so no retention or database). The rendered HTML is stored
-rather than the model's answer so the page shows exactly what Telegram got; `render` escapes everything but the links
-it builds, which is why the page may embed it unescaped. Failed Topics produce no message and no record. A
-history write that fails is logged and ignored: it must not make the plugin post the same summary again after a restart.
+**History.** `Digest._post` appends one JSON line to `<data dir>/history.jsonl` for every summary it produces, real
+or dry run, Topic summary or overview: day, chat, Topic id and name, the rendered HTML (its messages joined), the
+first message's id (null for a dry run or a failed first send), `dry_run`, the time. It is a separate file from
+`state.json`: the state is the plugin's memory of what is done and is overwritten each day, the history is what the
+user reads and only grows (about 13 summaries of a few KB per busy chat-day, a few MB a year, so no retention or
+database). The rendered HTML is stored rather than the model's answer so the page shows exactly what Telegram got;
+`render` escapes everything but the links it builds, which is why the page may embed it unescaped. Topics whose
+model call failed produce no message and no record. A history write that fails is logged and ignored: it must
+not make the plugin post the same summary again after a restart.
 `read_history` returns the latest record per (day, chat, Topic or overview, dry run), so a re-run shows its newest
 result and a dry run never hides a real post; a line cut by a crash is skipped. The old `dry-run/<date>.html` file
 is gone: the history holds the same text, structured.

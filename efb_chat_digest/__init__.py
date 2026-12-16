@@ -49,6 +49,8 @@ START_DELAY = 60
 COMMAND_GROUP = -3  # below ETM's observers (-2, -1) and its forwarding handlers (0): PTB runs one handler per group
 USAGE = "用法：/digest on 或 /digest off。在 Topic 里只开关这个 Topic，在 General 里开关整个群。"
 MESSAGE_LIMIT = 4096
+QUOTE = "<blockquote expandable>"
+PIECE_RE = re.compile(r"<a [^>]*>[^<]*</a>|&#?\w+;|.")
 LINK_RE = re.compile(r"\[([^\[\]\n]+)\]\(([mt]\d+)\)")
 BARE_KEY_RE = re.compile(r"(?<![A-Za-z0-9_])(m\d+)(?![A-Za-z0-9_])")
 LINK_OR_KEY_RE = re.compile(LINK_RE.pattern + "|" + BARE_KEY_RE.pattern)
@@ -82,21 +84,34 @@ def yesterday() -> datetime.date:
     return datetime.datetime.now(BEIJING).date() - datetime.timedelta(days=1)
 
 
-def render(model: str, answer: str, links: dict[str, str | None], footer: str = "") -> str:
-    """The header line and the answer in an expandable quote, cut after the last whole line that fits."""
-    header = f"下面由 {model} 概括群聊信息\n"
-    lines = answer.strip().splitlines()
-    tail = [footer] if footer else []
+def render(model: str, answer: str, links: dict[str, str | None], footer: str = "") -> list[str]:
+    """The header line and the answer in expandable quotes, as many messages as it takes, cut between lines.
 
-    def visible(body: list[str]) -> int:
-        return utf16_len(header + LINK_RE.sub(r"[\1]", "\n".join(body + tail)))
+    Each message's HTML stays under MESSAGE_LIMIT UTF-16 units: ETM sends a longer text as a stub and a file, and
+    Telegram's own limit is on the shorter visible text. A line longer than a message is cut between links and
+    characters."""
+    header = html.escape(f"下面由 {model} 概括群聊信息\n")
+    limit = MESSAGE_LIMIT - 1 - utf16_len(header + QUOTE + "</blockquote>")
+    bodies: list[list[str]] = [[]]
+    for line in answer.strip().splitlines() + ([footer] if footer else []):
+        for piece in _cut(_linked(line, links), limit):
+            if bodies[-1] and utf16_len("\n".join(bodies[-1] + [piece])) > limit:
+                bodies.append([])
+            bodies[-1].append(piece)
+    messages = [QUOTE + "\n".join(body) + "</blockquote>" for body in bodies]
+    return [header + messages[0]] + messages[1:]
 
-    if visible(lines) > MESSAGE_LIMIT:
-        while lines and visible(lines + ["……"]) > MESSAGE_LIMIT:
-            lines.pop()
-        lines.append("……")
-    body = "\n".join(_linked(line, links) for line in lines + tail)
-    return f"{html.escape(header)}<blockquote expandable>{body}</blockquote>"
+
+def _cut(line: str, limit: int) -> list[str]:
+    """``line`` (HTML) in pieces of at most ``limit`` UTF-16 units, never inside a link or an escaped character."""
+    pieces, size = [""], 0
+    for token in PIECE_RE.findall(line):
+        if pieces[-1] and size + utf16_len(token) > limit:
+            pieces.append("")
+            size = 0
+        pieces[-1] += token
+        size += utf16_len(token)
+    return pieces
 
 
 class Digest:
@@ -294,19 +309,21 @@ class Digest:
         return {"ok": ok, "id": message_id, "thread": topic.thread, "name": topic.name, "text": answer}
 
     def _post(
-        self, chat: str, thread: str | None, name: str | None, text: str, day: datetime.date
+        self, chat: str, thread: str | None, name: str | None, texts: list[str], day: datetime.date
     ) -> tuple[bool, int | None]:
-        """Send (or, in a dry run, only record) one message; ``name`` is the Topic's name, None for the overview."""
+        """Send (or, in a dry run, only record) the messages in order and return the first one's id; ``name`` is the
+        Topic's name, None for the overview. A failed message stops the rest; the ones sent stay."""
         ok, message_id = True, None
-        if not self.config["dry_run"]:
+        for text in [] if self.config["dry_run"] else texts:
             try:
                 receipt = self.bot_manager.send_message(
                     int(chat), text, parse_mode="HTML", message_thread_id=int(thread) if thread else None
                 )
-                message_id = receipt.message_id
             except Exception as error:  # noqa: BLE001 - no rights, closed Topic: skip this one
                 log.warning("Could not post the summary to chat %s Topic %s: %s", chat, thread, error)
                 ok = False
+                break
+            message_id = message_id or receipt.message_id
         add_history(
             self.data_dir,
             {
@@ -315,7 +332,7 @@ class Digest:
                 "thread": thread,
                 "name": name,
                 "overview": name is None,
-                "html": text,
+                "html": "".join(texts),
                 "posted_id": message_id,
                 "dry_run": self.config["dry_run"],
                 "time": datetime.datetime.now(BEIJING).isoformat(timespec="seconds"),
@@ -327,8 +344,8 @@ class Digest:
         assert row.image is not None
         return load_image(self.bot_manager, *row.image)
 
-    def preview(self, chat: str, thread: str | None, day: datetime.date) -> str:
-        """Summarize one Topic-day and return the message without posting it (spend is still recorded)."""
+    def preview(self, chat: str, thread: str | None, day: datetime.date) -> list[str]:
+        """Summarize one Topic-day and return the messages without posting them (spend is still recorded)."""
         topic = next(topic for topic in read_day(chat, day) if topic.thread == thread)
         answer = self.model.summarize(topic.rows, self.load_image)
         return render(self.config["model"], answer, {row.key: row.link for row in topic.rows})
