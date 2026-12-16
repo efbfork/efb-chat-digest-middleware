@@ -254,15 +254,15 @@ estimate rests on measured runs. Input is bounded: a day is cut into parts of at
 **Measured, with pictures at 768 px and `detail: high`.** Prices as above (0.10 USD per 1 M input, 0.50 output;
 reasoning is output); the cost is the `usage` the plugin recorded.
 - Four chats are switched on: one Topic of one group and three whole groups. Over the 30 Beijing days to 2026-12-15 they
-  had 308 Topic-days over 10 rows (35,921 rows) and 74 group overviews. The mean day was 1,197 rows over 10.3 Topic-days;
+  had 308 Topic-days of more than 10 rows (35,921 rows) and 74 group overviews. The mean day was 1,197 rows over 10.3 Topic-days;
   the busiest, 2026-11-23, 1,971 rows over 13.
 - A Topic-day costs about 5.4e-5 USD per row (single-call Topic-days: 465 rows, 0.0252 USD); the merged Topic-day of 436
   rows cost 5.0e-5 per row (0.0216 USD, 4 calls). Per Topic-day the range was 3.2e-5 to 1.0e-4 per row, high for small
   ones (17 rows: 0.0017 USD). A group overview cost 0.00028 USD. Output, reasoning included, varies most from run
-  to run: a prediction from the input size alone was 20% high for one day (0.0239 against 0.0198 USD recorded), within
+  to run: a prediction from the rows and measured output ratios was 20% high for one day (0.0239 against 0.0198 USD recorded), within
   0.73 to 1.45 times per Topic-day.
 - **Month for these four chats: about 2 USD** (35,921 rows at 5.4e-5 plus 74 overviews at 0.0003); about 1.4 USD by the
-  size-based prediction and 3.6 USD at 1.0e-4 per row, the highest seen. A mean day is about 0.065 USD, the busiest
+  prediction scaled to the recorded day and 3.6 USD at 1.0e-4 per row, the highest seen. A mean day is about 0.065 USD, the busiest
   day about 0.11 (at most 0.20). The 50 USD target is more than ten times the high figure.
 - Pictures raise input, not cost in proportion: against the 512 px, `detail: low` setting (216 tokens each), the same
   Topic-day sent about 19 to 20% more input tokens where pictures dominate and 80% more on a 13-row Topic-day with
