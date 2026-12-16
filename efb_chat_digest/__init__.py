@@ -282,8 +282,9 @@ class Digest:
             f"t{number} 《{entry['name']}》\n" + LINK_RE.sub(r"[\1]", entry["text"])
             for number, entry in enumerate(done, 1)
         )
+        usage: dict = {}
         try:
-            answer = self.model.overview(text)
+            answer = self.model.overview(text, usage)
         except BudgetExceeded:
             raise
         except Exception:
@@ -291,28 +292,32 @@ class Digest:
             return
         failed = len(entries) - len(done)
         footer = f"（另有 {failed} 个 Topic 未能生成总结）" if failed else ""
-        ok, message_id = self._post(chat, None, None, render(self.config["model"], answer, links, footer), day)
+        ok, message_id = self._post(chat, None, None, render(self.config["model"], answer, links, footer), day, usage)
         if not dry:
             sent[key] = {"ok": ok, "id": message_id}
             self.save()
 
     def _digest_topic(self, chat: str, topic: Topic, day: datetime.date) -> dict:
+        usage: dict = {}
         try:
-            answer = self.model.summarize(topic.rows, self.load_image)
+            answer = self.model.summarize(topic.rows, self.load_image, usage)
         except BudgetExceeded:
             raise
         except Exception:
             log.exception("Summary of chat %s Topic %s failed", chat, topic.thread)
             return {"ok": False}
         links = {row.key: row.link for row in topic.rows}
-        ok, message_id = self._post(chat, topic.thread, topic.name, render(self.config["model"], answer, links), day)
+        ok, message_id = self._post(
+            chat, topic.thread, topic.name, render(self.config["model"], answer, links), day, usage
+        )
         return {"ok": ok, "id": message_id, "thread": topic.thread, "name": topic.name, "text": answer}
 
     def _post(
-        self, chat: str, thread: str | None, name: str | None, texts: list[str], day: datetime.date
+        self, chat: str, thread: str | None, name: str | None, texts: list[str], day: datetime.date, usage: dict
     ) -> tuple[bool, int | None]:
         """Send (or, in a dry run, only record) the messages in order and return the first one's id; ``name`` is the
-        Topic's name, None for the overview. A failed message stops the rest; the ones sent stay."""
+        Topic's name, None for the overview; ``usage`` is the tally of the model calls. A failed message stops the
+        rest; the ones sent stay."""
         ok, message_id = True, None
         for text in [] if self.config["dry_run"] else texts:
             try:
@@ -335,6 +340,7 @@ class Digest:
                 "html": "".join(texts),
                 "posted_id": message_id,
                 "dry_run": self.config["dry_run"],
+                "usage": usage,
                 "time": datetime.datetime.now(BEIJING).isoformat(timespec="seconds"),
             },
         )

@@ -82,6 +82,22 @@ def split_parts(rows: list[Row]) -> list[list[Row]]:
     return parts
 
 
+def count(
+    tally: dict | None,
+    input: int = 0,
+    cached: int = 0,
+    output: int = 0,
+    reasoning: int = 0,
+    cost: float = 0.0,
+    incomplete: bool = False,
+) -> None:
+    """Add one call to a summary's tally; a call that was charged but left no usage counts with no tokens."""
+    if tally is not None:
+        values = (1, input, cached, output, reasoning, cost, incomplete)
+        for key, value in zip(("calls", "input", "cached", "output", "reasoning", "cost", "incomplete"), values):
+            tally[key] = tally.get(key, 0) + value
+
+
 class Model:
     def __init__(
         self, config: dict, state: dict, save: Callable[[], None], transport: httpx.BaseTransport | None = None
@@ -98,10 +114,11 @@ class Model:
             headers={"Authorization": f"Bearer {config['api_key']}"},
         )
 
-    def summarize(self, rows: list[Row], load_image: Callable[[Row], str | None]) -> str:
+    def summarize(self, rows: list[Row], load_image: Callable[[Row], str | None], tally: dict | None = None) -> str:
+        """``tally``, if given, is filled with the tokens, cost and status of every call made for this summary."""
         parts = split_parts(rows)
         if len(parts) == 1:
-            return self._call(SUMMARY, self._content(rows, load_image), self._estimate(rows), summary_cap(rows))
+            return self._call(SUMMARY, self._content(rows, load_image), self._estimate(rows), summary_cap(rows), tally)
         notes = []
         for number, part in enumerate(parts, 1):
             note = self._call(
@@ -109,6 +126,7 @@ class Model:
                 self._content(part, load_image),
                 self._estimate(part),
                 NOTE_OUT,
+                tally,
             )
             notes.append(f"第 {number} 部分笔记：\n{note}")
         text = "\n\n".join(notes)
@@ -117,11 +135,12 @@ class Model:
             [{"type": "input_text", "text": text}],
             len(text) + INSTRUCTION_TOKENS,
             summary_cap(rows),
+            tally,
         )
 
-    def overview(self, text: str) -> str:
+    def overview(self, text: str, tally: dict | None = None) -> str:
         return self._call(
-            OVERVIEW, [{"type": "input_text", "text": text}], len(text) + INSTRUCTION_TOKENS, OVERVIEW_OUT
+            OVERVIEW, [{"type": "input_text", "text": text}], len(text) + INSTRUCTION_TOKENS, OVERVIEW_OUT, tally
         )
 
     @staticmethod
@@ -152,7 +171,9 @@ class Model:
         spend[month] = spend.get(month, 0.0) + cost
         self.save()
 
-    def _call(self, instructions: str, content: list[dict], estimate: int, max_out: int) -> str:
+    def _call(
+        self, instructions: str, content: list[dict], estimate: int, max_out: int, tally: dict | None = None
+    ) -> str:
         """Check the worst cost of this call against the month's spending before every attempt."""
         month = datetime.datetime.now(BEIJING).strftime("%Y-%m")
         spend = self.state.setdefault("spend", {})
@@ -185,6 +206,7 @@ class Model:
             except httpx.TransportError as transport_error:  # sent: the server may have run and billed it
                 error = transport_error
                 self._charge(month, worst)
+                count(tally, cost=worst, incomplete=True)
             if attempt == ATTEMPTS:
                 raise error
             log.warning("Model call failed (%s), retrying", error)
@@ -204,6 +226,7 @@ class Model:
             ) / 1e6
         except (ValueError, LookupError, TypeError, AttributeError) as error:
             self._charge(month, worst)
+            count(tally, cost=worst, incomplete=True)
             raise ValueError("The model's answer has no usage; counted at its highest cost") from error
         self._charge(month, cost)
         log.info("Model call: %s tokens in, %s out, %.5f USD", usage["input_tokens"], usage["output_tokens"], cost)
@@ -215,6 +238,8 @@ class Model:
             if part.get("type") == "output_text"
         ).strip()
         status = data.get("status", "completed")
+        reasoning = (usage.get("output_tokens_details") or {}).get("reasoning_tokens", 0)
+        count(tally, usage["input_tokens"], cached, usage["output_tokens"], reasoning, cost, status != "completed")
         if status != "completed":  # for example max_output_tokens: the reply was cut off
             log.error("Model reply is %s (%s), cap %s tokens", status, data.get("incomplete_details"), max_out)
             if answer:

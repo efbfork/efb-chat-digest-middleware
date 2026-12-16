@@ -28,7 +28,7 @@ from telegram.request import HTTPXRequest
 
 import efb_chat_digest
 from efb_chat_digest import ChatDigestMiddleware, Digest, _linked, render, utf16_len
-from efb_chat_digest.history import read_history
+from efb_chat_digest.history import add_history, read_history
 from efb_chat_digest.model import CUT_NOTE, PART_TOKENS, TEXT_RATE, Model, summary_cap
 from efb_chat_digest.rows import load_image, read_day
 from efb_chat_digest.web import serve
@@ -80,6 +80,7 @@ class FakeModel:
                     "input_tokens": self.input_tokens,
                     "input_tokens_details": {"cached_tokens": 0},
                     "output_tokens": 100,
+                    "output_tokens_details": {"reasoning_tokens": 40},
                 },
             },
         )
@@ -371,6 +372,20 @@ def test_long_topic_day_is_cut_into_parts_of_at_most_49k_tokens(etm, tmp_path, i
     assert "第 3 部分笔记" in request_text(final) and final["max_output_tokens"] == 4600  # 4,000 + 10 per row, 60 rows
 
 
+def test_a_two_part_summarys_record_sums_its_three_calls_and_an_overview_has_its_own(etm, tmp_path, image):
+    busy_day()
+    for minute in range(30):
+        add(GAMES, minute, "长" * 3000, thread="7")
+    make_digest(tmp_path, FakeBot(image), FakeModel()).run_day(DAY)
+
+    games, overview = (r["usage"] for r in read_history(tmp_path / "data") if r["thread"] == "7" or r["overview"])
+    cost = (1000 * 0.10 + 100 * 0.50) / 1e6
+    assert games == pytest.approx(
+        {"calls": 3, "input": 3000, "cached": 0, "output": 300, "reasoning": 120, "cost": 3 * cost, "incomplete": 0}
+    )
+    assert overview["calls"] == 1 and overview["incomplete"] == 0
+
+
 def test_a_day_whose_characters_exceed_the_part_size_but_whose_tokens_fit_is_one_call(etm, tmp_path, image):
     for minute in range(60):
         add(GAMES, minute, "长" * 1000, thread="7")  # 60,000 characters, about 42,000 tokens
@@ -467,6 +482,32 @@ def test_a_reply_cut_before_any_text_is_an_error(caplog):
         make_model(reply(status="incomplete", text="")).overview("t1 爬山群")
 
     assert "incomplete" in caplog.text
+
+
+def test_a_tally_counts_the_cut_replies_and_reasoning_of_every_call():
+    tally = {}
+    model = make_model(reply(status="incomplete", text="半句话"))
+    model.overview("t1 爬山群", tally)
+    model.overview("t1 爬山群", tally)
+
+    assert (tally["calls"], tally["output"], tally["reasoning"], tally["incomplete"]) == (2, 6000, 5000, 2)
+
+
+def test_a_charged_call_without_usage_counts_in_the_tally_as_incomplete_with_no_tokens(monkeypatch):
+    monkeypatch.setattr("efb_chat_digest.model.time.sleep", lambda seconds: None)
+    sent = []
+
+    def lost_then_answered(request):
+        sent.append(request)
+        if len(sent) == 1:
+            raise httpx.ReadTimeout("no answer", request=request)
+        return reply(text="好")(request)
+
+    tally = {}
+    make_model(lost_then_answered).overview("t1 爬山群", tally)
+
+    assert (tally["calls"], tally["incomplete"], tally["output"]) == (2, 1, 3000)
+    assert tally["cost"] > 0.0016  # the lost call is counted at its highest cost on top of the answered one
 
 
 def test_budget_stops_calls_before_they_could_pass_the_limit(etm, tmp_path, image):
@@ -587,6 +628,25 @@ def test_page_shows_real_and_dry_run_summaries_escaped_on_loopback_only(pages):
     assert "<script>" not in day
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in day  # the Topic name
     assert "&lt;script&gt;alert(2)&lt;/script&gt;" in day  # the message text
+
+
+def test_page_shows_the_calls_behind_each_summary_and_still_renders_an_old_record(pages, tmp_path):
+    day = fetch(pages, "/day/2026-12-14")[1]
+    assert day.count("1 call(s), 1,000 tokens in (0 cached), 100 out (40 reasoning), 0.00015 USD") == 6
+
+    old = {"day": "2026-12-01", "chat": CHAT, "thread": "5", "name": "旧话题", "overview": False, "html": "旧的总结"}
+    add_history(tmp_path / "data", {**old, "posted_id": None, "dry_run": True, "time": "2026-12-02T00:30:00"})
+    add_history(
+        tmp_path / "data",
+        {**old, "thread": "7", "posted_id": None, "dry_run": True, "time": "2026-12-02T00:31:00"}
+        | {"usage": {"calls": 2, "input": 9, "cached": 1, "output": 5, "reasoning": 3, "cost": 0.5, "incomplete": 1}},
+    )
+    status, page = fetch(pages, "/day/2026-12-01")
+    assert status == 200 and page.count("旧的总结") == 2
+    assert (
+        page.count("call(s)") == 1
+        and "2 call(s), 9 tokens in (1 cached), 5 out (3 reasoning), 0.50000 USD, incomplete" in page
+    )
 
 
 def test_page_refuses_other_hosts_and_writes_and_can_search(pages):

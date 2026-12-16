@@ -85,6 +85,17 @@ class Page(BaseHTTPRequestHandler):
         line += f"; on: {'; '.join(on) or 'nothing (/digest on switches it on)'}"
         return line + ("; dry run" if self.config["dry_run"] else "")
 
+    @staticmethod
+    def usage(usage: dict | None) -> str:
+        """One line of the model calls behind a summary; records from before it was kept have none."""
+        if not usage:
+            return ""
+        line = (
+            f"{usage['calls']} call(s), {usage['input']:,} tokens in ({usage['cached']:,} cached), "
+            f"{usage['output']:,} out ({usage['reasoning']:,} reasoning), {usage['cost']:.5f} USD"
+        )
+        return f"<p><small>{e(line)}{', incomplete' if usage['incomplete'] else ''}</small></p>"
+
     def index(self, records: list[dict], query: str) -> str:
         days: dict[str, int] = {}
         for record in sorted(records, key=lambda r: r["day"], reverse=True):
@@ -114,5 +125,5 @@ class Page(BaseHTTPRequestHandler):
                 elif not r["dry_run"]:
                     badges += ' <span class="badge">not posted</span>'
                 title = "Overview" if r["overview"] else r["name"]
-                out.append(f'<h3>{e(title)}{badges}</h3><div class="msg">{r["html"]}</div>')
+                out.append(f'<h3>{e(title)}{badges}</h3>{self.usage(r.get("usage"))}<div class="msg">{r["html"]}</div>')
         return "".join(out) if chats else "".join(out) + "<p>nothing for this day</p>"

@@ -108,9 +108,12 @@ EFB.
 
 While EFB runs, `http://127.0.0.1:8765/` lists the days that have summaries, newest first. A day shows each chat's
 overview and Topic summaries as they were posted, with a link to the Telegram message, and a "dry run" badge on
-messages that were never sent. The top line shows this month's spending against `monthly_budget_usd`, the last day
-worked on and whether it is done, and what is switched on (per chat: the whole group except some Topics, or single
-Topics). `?q=text` (the search box) keeps only the summaries that contain the text.
+messages that were never sent. Under each title is one line of what its model calls used: number of calls, tokens in
+(and how many were cached), tokens out (and how many of them were reasoning), cost in USD, and "incomplete" if a reply
+was cut at the output cap; summaries made before this was kept show no line. The top line shows this month's spending
+against `monthly_budget_usd`, the last day worked on and whether it is done, and what is switched on (per chat: the
+whole group except some Topics, or single Topics). `?q=text` (the search box) keeps only the summaries that contain
+the text.
 
 - It is read-only, has no login, and listens on 127.0.0.1 only; there is no option to listen elsewhere. Requests whose
   `Host` is not `127.0.0.1` or `localhost` are refused. Anyone who can open a local port on the machine can read the
@@ -124,9 +127,9 @@ Topics). `?q=text` (the search box) keeps only the summaries that contain the te
 
 `<profile>/chat.digest/state.json` holds the switches, the day being worked on, the message id of each summary posted
 that day, and the spending per month. `history.jsonl` next to it gets one line per summary the plugin produced (day,
-chat, Topic, the messages as sent, the first one's Telegram message id, dry run or not); it is only appended to. A
-long summary is posted as several messages in a row. To post yesterday's summaries again, stop EFB, delete the `day`
-key from `state.json`, and start EFB. Older days cannot be re-run.
+chat, Topic, the messages as sent, the first one's Telegram message id, dry run or not, the model calls' tokens and
+cost); it is only appended to. A long summary is posted as several messages in a row. To post yesterday's summaries
+again, stop EFB, delete the `day` key from `state.json`, and start EFB. Older days cannot be re-run.
 
 When the monthly limit is reached, `state.json` gets `"stopped": "<month>"` and a warning is logged; summaries
 resume in the next Beijing month.

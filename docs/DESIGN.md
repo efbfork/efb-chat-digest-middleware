@@ -281,10 +281,16 @@ are never written.
 
 **History.** `Digest._post` appends one JSON line to `<data dir>/history.jsonl` for every summary it produces, real
 or dry run, Topic summary or overview: day, chat, Topic id and name, the rendered HTML (its messages joined), the
-first message's id (null for a dry run or a failed first send), `dry_run`, the time. It is a separate file from
-`state.json`: the state is the plugin's memory of what is done and is overwritten each day, the history is what the
-user reads and only grows (about 13 summaries of a few KB per busy chat-day, a few MB a year, so no retention or
-database). The rendered HTML is stored rather than the model's answer so the page shows exactly what Telegram got;
+first message's id (null for a dry run or a failed first send), `dry_run`, the time, and `usage`: the sum over every
+model call behind the summary (a long day's notes and its final call count together) of calls, input, cached, output
+and reasoning tokens, cost and how many replies were cut at the cap. A call that was charged but left no usage (a
+transport error after the request was sent, a reply without `usage`) counts as a call with no tokens, at the cost
+charged to the budget, and as cut. The journal keeps only errors, so this is where a summary's cost and cut replies
+can be read afterwards; `Model._call` adds to a tally that `Digest` passes in. It is not the budget's source (that is
+`state.json`). A record from before `usage` existed has none. The history is a separate file from `state.json`: the
+state is the plugin's memory of what is done and is overwritten each day, the history is what the user reads and only
+grows (about 13 summaries of a few KB per busy chat-day, a few MB a year, so no retention or database).
+The rendered HTML is stored rather than the model's answer so the page shows exactly what Telegram got;
 `render` escapes everything but the links it builds, which is why the page may embed it unescaped. Topics whose
 model call failed produce no message and no record. A history write that fails is logged and ignored: it must
 not make the plugin post the same summary again after a restart.
@@ -300,7 +306,8 @@ no action that spends money or posts, and the response carries a CSP that forbid
 `history.jsonl` and `state.json` anew, so there is no state shared with the digest thread. All text is escaped except
 the stored message HTML. Pages: `/` (status line from `state.json` including what is switched on, search box, days
 newest first with counts) and `/day/<date>` (per chat: overview first, then Topics; dry-run badge; link to the
-Telegram message). `?q=` filters by substring on Topic name and message text.
+Telegram message; under each title one line of `usage`: calls, tokens in and cached, out and reasoning, cost, and
+"incomplete" if a reply was cut; nothing for an old record). `?q=` filters by substring on Topic name and message text.
 
 The server is started in the middleware's `__init__` before the `api_key` check, so the history stays
 readable while the plugin is idle. Cost: a plugin that is installed but not configured still opens the port. If the
@@ -308,7 +315,8 @@ port is taken the error is logged and ignored; the digest never depends on the p
 a local port of the machine can read the summaries (on a remote host the user tunnels with `ssh -L`).
 
 Left out on purpose: buttons that run, re-run or post (they spend money and need CSRF protection), editing the
-config, showing the original messages (private text on an unauthenticated page), live logs, usage charts.
+config, showing the original messages (private text on an unauthenticated page), live logs, usage charts (the
+per-summary line is all there is).
 
 ## 11. Configuration
 
