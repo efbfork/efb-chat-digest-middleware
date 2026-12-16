@@ -25,7 +25,7 @@ from ruamel.yaml import YAML
 from telegram.ext import ApplicationHandlerStop, CommandHandler, filters
 
 from .history import add_history
-from .model import BudgetExceeded, Model
+from .model import Model
 from .rows import BEIJING, Row, Topic, load_image, message_link, read_day
 from .web import serve
 
@@ -39,7 +39,6 @@ DEFAULTS = {
     "model": "gpt-6-luna",
     "reasoning_effort": "medium",
     "run_at": "00:30",
-    "monthly_budget_usd": 50,
     "price_per_million": {"input": 0.10, "cached_input": 0.01, "output": 0.50},
     "dry_run": False,
     "web_port": 8765,
@@ -197,8 +196,6 @@ class Digest:
         """What the reply says about ``day`` after "on", and whether to summarize it now."""
         if not self.config["api_key"]:
             return "，但插件没有配置 api_key，不会生成总结。", False
-        if self.state.get("stopped") == datetime.datetime.now(BEIJING).strftime("%Y-%m"):
-            return "，但这个月的预算已经用完，下个月才会继续生成总结。", False
         sent = self.state["sent"] if self.state.get("day") == day.isoformat() else {}
         due = [
             topic.thread or "general"
@@ -248,9 +245,6 @@ class Digest:
             for each in [chat] if chat else list(self.state["switches"]):
                 try:
                     self.digest_chat(each, day, thread)
-                except BudgetExceeded as error:
-                    log.warning("%s: no more summaries until next month", error)
-                    break
                 except Exception:  # one chat's bad row must not silence the others
                     log.exception("Chat digest of chat %s for %s failed", each, day)
             if not chat:
@@ -285,8 +279,6 @@ class Digest:
         usage: dict = {}
         try:
             answer = self.model.overview(text, len(done), usage)
-        except BudgetExceeded:
-            raise
         except Exception:
             log.exception("Group overview for %s failed", chat)
             return
@@ -301,8 +293,6 @@ class Digest:
         usage: dict = {}
         try:
             answer = self.model.summarize(topic.rows, self.load_image, usage)
-        except BudgetExceeded:
-            raise
         except Exception:
             log.exception("Summary of chat %s Topic %s failed", chat, topic.thread)
             return {"ok": False}

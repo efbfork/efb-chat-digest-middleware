@@ -73,10 +73,8 @@ class Page(BaseHTTPRequestHandler):
             return "no state yet"
         month = datetime.datetime.now(BEIJING).strftime("%Y-%m")
         spent = state.get("spend", {}).get(month, 0.0)
-        line = f"{spent:.4f} / {self.config['monthly_budget_usd']} USD spent in {month}"
+        line = f"{spent:.4f} USD spent in {month}"
         line += f"; last day {state.get('day')} ({'done' if state.get('done') else 'not finished'})"
-        if state.get("stopped"):
-            line += f"; stopped for {state['stopped']} (budget)"
         on = []
         for chat, switch in state.get("switches", {}).items():  # Topics listed are the exceptions to the group switch
             topics = ", ".join(switch["topics"])

@@ -469,7 +469,6 @@ def reply(status="completed", text="总结", output_tokens=3000, reasoning_token
 def make_model(handler, state=None):
     config = {
         "model": "m",
-        "monthly_budget_usd": 50,
         "price_per_million": {"input": 0.10, "cached_input": 0.01, "output": 0.50},
         "base_url": "https://example.invalid/v1",
         "api_key": "k",
@@ -560,15 +559,17 @@ def test_a_charged_call_without_usage_counts_in_the_tally_as_incomplete_with_no_
     assert tally["cost"] > 0.0016  # the lost call is counted at its highest cost on top of the answered one
 
 
-def test_budget_stops_calls_before_they_could_pass_the_limit(etm, tmp_path, image):
+def test_spending_past_the_old_monthly_limit_does_not_stop_summaries(etm, tmp_path, image):
     busy_day()
-    bot, model = FakeBot(image), FakeModel(input_tokens=5000)  # each call costs 0.00055 USD
-    make_digest(tmp_path, bot, model, monthly_budget_usd=0.0022).run_day(DAY)
-
-    assert len(model.requests) == 1 and len(bot.sent) == 1
+    bot, model = FakeBot(image), FakeModel()
+    digest = make_digest(tmp_path, bot, model, monthly_budget_usd=0.0001)  # a config that still has the old key
     month = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).strftime("%Y-%m")
-    saved = json.loads((tmp_path / "data" / "state.json").read_text())
-    assert saved["stopped"] == month and saved["spend"][month] == pytest.approx(0.00055)
+    digest.state["spend"] = {month: 1000.0}
+    digest.state["stopped"] = month  # what an older version left in state.json
+    digest.run_day(DAY)
+
+    assert len(bot.sent) == 3 and len(model.requests) == 3
+    assert digest.state["spend"][month] > 1000.0
 
 
 def test_a_chat_that_fails_to_read_does_not_stop_the_next_chat(etm, tmp_path, image):
@@ -592,7 +593,7 @@ def read_timeout(request):
 
 
 @pytest.mark.parametrize("gateway", [no_usage, read_timeout])
-def test_calls_without_usage_still_count_toward_the_limit(etm, tmp_path, image, monkeypatch, gateway):
+def test_calls_without_usage_are_still_counted_at_their_highest_cost(etm, tmp_path, image, monkeypatch, gateway):
     monkeypatch.setattr("efb_chat_digest.model.time.sleep", lambda seconds: None)
     busy_day()
     requests = []
@@ -600,12 +601,11 @@ def test_calls_without_usage_still_count_toward_the_limit(etm, tmp_path, image, 
         tmp_path,
         FakeBot(image),
         lambda request: requests.append(request) or gateway(request),
-        monthly_budget_usd=0.0025,
     ).run_day(DAY)
 
-    assert len(requests) == 1  # each call's worst case is above half the limit
+    assert requests
     saved = json.loads((tmp_path / "data" / "state.json").read_text())
-    assert saved["stopped"] in saved["spend"] and saved["spend"][saved["stopped"]] > 0.0005
+    assert sum(saved["spend"].values()) > 0.0005  # counted at the worst case, not as free
 
 
 def test_history_keeps_each_posted_message_and_each_dry_run_one(etm, tmp_path, image):
@@ -661,7 +661,7 @@ def pages(etm, tmp_path, image):
     state = tmp_path / "data" / "state.json"
     state.write_text(json.dumps({**json.loads(state.read_text()), "day": None}))
     make_digest(tmp_path, FakeBot(image), FakeModel(), dry_run=True).run_day(DAY)
-    server = serve(tmp_path / "data", 0, {"monthly_budget_usd": 50, "dry_run": False})
+    server = serve(tmp_path / "data", 0, {"dry_run": False})
     yield server.server_address
     server.shutdown()
     server.server_close()
@@ -823,24 +823,6 @@ def test_on_in_general_after_single_topics_still_posts_that_days_overview(etm, t
     assert posts(bot) == [(5, False), (5, True), (7, False), (7, True), (None, False), (None, True), (None, False)]
     assert "再发全群概览" in bot.sent[4][2] and len(model.requests) == 3
     assert "2026-12-14 的总结已经发过了" in bot.sent[6][2]
-
-
-def test_on_after_the_budget_stop_says_so_and_runs_nothing(etm, tmp_path, image, monkeypatch):
-    monkeypatch.setattr(efb_chat_digest, "yesterday", lambda: DAY)
-    busy_day()
-    bot, model = FakeBot(image), FakeModel()
-    digest = make_digest(tmp_path, bot, model, chats=())
-    app = with_command(digest, bot)
-    digest.state["stopped"] = datetime.datetime.now(efb_chat_digest.BEIJING).strftime("%Y-%m")
-    say(app, "/digest on")
-
-    assert [text for _, _, text in bot.sent] == [
-        "已开启整个群的每日总结，但这个月的预算已经用完，下个月才会继续生成总结。"
-    ]
-    assert model.requests == []
-    digest.state["stopped"] = "2020-01"  # an older month's stop no longer applies
-    say(app, "/digest on", thread="7")
-    assert "现在开始总结" in bot.sent[1][2] and len(model.requests) == 1
 
 
 def test_editing_a_digest_command_does_not_run_it_again(etm, tmp_path, image, monkeypatch):

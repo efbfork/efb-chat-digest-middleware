@@ -1,4 +1,4 @@
-"""Model calls through the Responses API: parts of about 50k tokens, under a monthly spending limit."""
+"""Model calls through the Responses API: parts of about 50k tokens."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ PART_TOKENS = 49_000
 INSTRUCTION_TOKENS = 300
 ROW_TOKENS = 12
 # Parts are cut with rates measured on gpt-6-luna (0.46-0.69 tokens per character, 216 per image at most); the
-# budget check uses an upper bound (1 per character, 308 per image: a full 512x512 image).
+# cost of a call that left no usage is counted at an upper bound (1 per character, 308 per image: a full 512x512 image).
 TEXT_RATE, IMAGE_TOKENS = 0.7, 216
 WORST_TEXT_RATE, WORST_IMAGE_TOKENS = 1, 308
 # Output caps are totals: reasoning tokens count inside them. A summary gets room by its rows, a note by its tokens.
@@ -54,10 +54,6 @@ OVERVIEW = """你是一个专业的群聊概括助手。下面是同一个群里
 2. 用话题编号链接到对应的总结，格式为：[话题名](t1)
 3. 只写纯文本和上面的链接，不要用其他格式
 4. 开头使用"本日群聊总结如下：\""""
-
-
-class BudgetExceeded(Exception):
-    pass
 
 
 def row_tokens(row: Row, worst: bool = False) -> int:
@@ -111,7 +107,6 @@ class Model:
         self, config: dict, state: dict, save: Callable[[], None], transport: httpx.BaseTransport | None = None
     ):
         self.name = config["model"]
-        self.limit = float(config["monthly_budget_usd"])
         self.prices = config["price_per_million"]
         self.reasoning_effort = config.get("reasoning_effort")
         self.state, self.save = state, save
@@ -199,21 +194,14 @@ class Model:
         tally: dict | None = None,
         note: bool = False,
     ) -> str:
-        """Check the worst cost of this call against the month's spending before every attempt.
+        """One call, retried on transient errors; its cost is added to the month's spend.
 
         A reply cut at the cap gets the cut marker and an empty reply is an error, except for a ``note``: only the final
         call reads it, which goes on without an empty one.
         """
         month = datetime.datetime.now(BEIJING).strftime("%Y-%m")
-        spend = self.state.setdefault("spend", {})
         worst = (estimate * self.prices["input"] + max_out * self.prices["output"]) / 1e6
         for attempt in range(1, ATTEMPTS + 1):
-            if self.state.get("stopped") == month or spend.get(month, 0.0) + worst > self.limit:
-                self.state["stopped"] = month
-                self.save()
-                raise BudgetExceeded(
-                    f"monthly budget of {self.limit} USD reached ({spend.get(month, 0.0):.4f} USD spent in {month})"
-                )
             body = {
                 "model": self.name,
                 "instructions": instructions,

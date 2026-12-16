@@ -11,8 +11,7 @@ Topic's summary. Everything is off until an ETM admin types `/digest on` (see [S
 - Images are shrunk to 512×512 and sent once per Topic-day, however often they are reposted. Animated stickers and
   GIFs become a `[动图]` placeholder.
 - Calls an OpenAI-compatible Responses API (`POST <base_url>/responses`) with `httpx`; no OpenAI SDK.
-- Stops calling the model for the rest of the month before a call could take the month's spending past
-  `monthly_budget_usd`.
+- Adds up what each call cost (from the `usage` the API returns) per month; it does not stop at any amount.
 - Remembers what it posted in `state.json`, so a restart never posts the same summary twice.
 - Keeps every summary it produced in `history.jsonl` and shows them on a local web page.
 
@@ -45,7 +44,6 @@ base_url: https://api.openai.com/v1   # any OpenAI-compatible endpoint that serv
 model: gpt-6-luna               # also shown in the header of every summary
 reasoning_effort: medium        # sent as reasoning.effort; write `null` to leave it out (see below)
 run_at: "00:30"                 # Beijing time
-monthly_budget_usd: 50
 price_per_million: {input: 0.10, cached_input: 0.01, output: 0.50}   # must match the model
 dry_run: false
 web_port: 8765                  # the history page on 127.0.0.1 (see below); `null` turns it off
@@ -53,7 +51,7 @@ web_port: 8765                  # the history page on 127.0.0.1 (see below); `nu
 
 Only `api_key` is required; the other values above are the defaults. Which chats are summarized is no longer
 configured here: a `chats` list from an older version is ignored, and nothing runs until `/digest on`. Change
-`price_per_million` whenever you change `model`, otherwise the monthly limit is computed with the wrong prices.
+`price_per_million` whenever you change `model`, otherwise the cost it records is computed with the wrong prices.
 
 Some OpenAI-compatible gateways reject the `reasoning` field (HTTP 400, for example "reasoning effort is not
 supported by this Codex model"). For those, set `reasoning_effort: null`; the request then has no `reasoning` field.
@@ -63,7 +61,7 @@ Reasoning tokens count inside the output cap: a Topic summary may use 3,500 toke
 Topic it covers. A reply that stops at its cap is logged as an error and posted with a line saying it was cut (a note
 cut at its cap is passed on to the final call without that line, and an empty note is left out).
 
-Some gateways also ignore `max_output_tokens`, so a call can produce more output than the cap. The monthly limit does
+Some gateways also ignore `max_output_tokens`, so a call can produce more output than the cap. The recorded cost does
 not rely on the cap: every call is priced from the `usage` in the response, and a response without `usage` is counted
 at its highest possible cost.
 
@@ -89,7 +87,7 @@ An ETM admin (a user in ETM's `admins`) types in a Telegram group the bot is in:
 
 The bot answers in place. `on` also summarizes the previous Beijing day right away for what was switched on; the answer
 says how many Topics that is, or why nothing comes (10 messages or fewer, or a Topic that holds a private chat, which is
-never summarized, or no `api_key`, or the month's budget is used up). Summaries already posted are not posted again, by
+never summarized, or no `api_key`). Summaries already posted are not posted again, by
 `on` or by the daily run. After that, each day's summary is posted at `run_at`; if EFB starts after `run_at` and
 yesterday has not been summarized yet, it starts a minute after EFB does.
 
@@ -97,8 +95,8 @@ The command is never forwarded to the bridged QQ/WeChat chat. Messages from othe
 them. The switches are kept in `state.json` and survive restarts.
 
 To check the output before anything is posted, set `dry_run: true` first: the messages are only written to
-`history.jsonl` (marked as a dry run on the web page) instead of being sent. A dry run still costs model calls and
-counts them against the monthly limit.
+`history.jsonl` (marked as a dry run on the web page) instead of being sent. A dry run still costs model calls, and
+they are added to the month's spending.
 
 ## Disable
 
@@ -112,7 +110,7 @@ overview and Topic summaries as they were posted, with a link to the Telegram me
 that were never sent. Under each title is one line of what its model calls used: number of calls, tokens in (and how
 many were cached), tokens out (and how many of them were reasoning), cost in USD, and "incomplete" if a reply was cut at
 the output cap or a call was charged but left no usage; summaries made before this was kept show no line. The top line
-shows this month's spending against `monthly_budget_usd`, the last day worked on and whether it is done, and what is
+shows this month's spending, the last day worked on and whether it is done, and what is
 switched on (per chat: the whole group except some Topics, or single Topics). `?q=text` (the search box) keeps only the
 summaries that contain the text.
 
@@ -131,9 +129,6 @@ that day, and the spending per month. `history.jsonl` next to it gets one line p
 chat, Topic, the messages as sent, the first one's Telegram message id, dry run or not, the model calls' tokens and
 cost); it is only appended to. A long summary is posted as several messages in a row. To post yesterday's summaries
 again, stop EFB, delete the `day` key from `state.json`, and start EFB. Older days cannot be re-run.
-
-When the monthly limit is reached, `state.json` gets `"stopped": "<month>"` and a warning is logged; summaries
-resume in the next Beijing month.
 
 ## Tests
 

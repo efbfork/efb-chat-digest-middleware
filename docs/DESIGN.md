@@ -99,8 +99,7 @@ forwarded. The work runs in a thread (`asyncio.to_thread`, like ETM's own callba
 
 `on` also summarizes yesterday for what it switched on, in a background thread, so Telegram updates are not held up.
 The reply comes first and says what will happen: how many Topics have more than 10 rows, whether an overview follows,
-or why nothing does (10 rows or fewer; a Topic bound to a private chat, whose rows are never read; no `api_key`; the
-month's budget used up; all already posted, the group overview included). Only a new message runs the command, not an
+or why nothing does (10 rows or fewer; a Topic bound to a private chat, whose rows are never read; no `api_key`; all already posted, the group overview included). Only a new message runs the command, not an
 edit of an old one. That run and the daily run take one lock, so they never interleave; both reuse the day's posted
 message ids (section 9), so a repeat `on` or the daily run posts nothing twice. The `on` run does not mark the day
 done: typed before `run_at`, the daily run still covers everything else that is on. An `on` run that waited past
@@ -143,11 +142,11 @@ with the same cap would cut at the same place and cost the same again.
 The plugin counts tokens locally, with two sets of rates. Cutting a day into parts uses the rates measured on
 gpt-6-luna: **0.7 token per character** of text (measured 0.46 to 0.69 on real chunks; the o200k tokenizer gave 0.729),
 **12 tokens per row** for key, name and time, **216 per image** (measured 198 to 216, section 5), and 300 for the
-instructions. The budget check (section 6) uses an upper bound: **1 token per character** and **308 per image**, the
+instructions. A call that left no usage (section 6) is counted at an upper bound: **1 token per character** and **308 per image**, the
 most a 512×512 image can take. Why two: with the upper bound alone a Topic-day of about 44,000 tokens at the measured
 rates was estimated at 67,000 and cut in two, with each half's note held to a short size; the upper bound is right for a
-spending limit and wrong for sizing a call. It does not call a token-counting endpoint first; the real counts come back
-in each answer's `usage` and are what the budget records.
+worst-case cost and wrong for sizing a call. It does not call a token-counting endpoint first; the real counts come back
+in each answer's `usage` and are what the month's spend records.
 
 - A Topic-day that fits in one call is summarized in one call.
 - Otherwise rows are cut, in time order, into parts of up to 49,000 tokens. Each part gets a note call (at most
@@ -167,7 +166,7 @@ section 6 counts every summary at its cap as overview input.
 
 ## 5. Images
 
-These chats are full of stickers and memes, and the budget counts every image, so images are read but
+These chats are full of stickers and memes, and every image costs tokens, so images are read but
 cheaply and only once.
 
 - **Which:** Photo, static Sticker, and Document rows with an `image/*` MIME type. Animated and video stickers
@@ -185,7 +184,7 @@ cheaply and only once.
   because `httpx` logs every request URL at INFO.
 - **Failure:** if an image cannot be fetched or decoded, the row gets `[图片无法读取]` and the summary goes on.
 
-## 6. Cost ceiling: 50 USD a month, hard stop
+## 6. Cost target: 50 USD a month, no automatic stop
 
 **Worst case.** Assume every day of a 31-day month is the busiest day seen (16,718 rows, 1.93 M characters, 7,114
 distinct images over 244 Topic-days), at the upper-bound rates (1 token per character, 308 per image, 12 per row) and
@@ -207,27 +206,24 @@ tokens, the same as 122 × 1,000 with a flat cap. A group with more Topics per o
 is the highest it gets.
 
 At GPT-6 Luna prices (0.10 USD per 1 M input, 0.01 cached, 0.50 output; reasoning is output and sits inside every cap,
-so it is counted) that is about **49.4 USD a month** (1.5942 × 31 = 49.42), under the 50 USD limit. (Notes at 4,000 + 20
+so it is counted) that is about **49.4 USD a month** (1.5942 × 31 = 49.42), under the 50 USD target. (Notes at 4,000 + 20
 per row with summaries at 2,500 + 20 gave 49.0 USD but left a summary of 49 real rows 259 tokens under its cap, and
 notes at 2,000 + 30 per row cost the same as now but cut a note (section 4); a flat note cap of 5,200 with summaries at
 4,000 + 10 per row gave 49.3 USD but cut notes of busy parts (section 4); a note cap of 2,000 gave 42.7 USD but ran out
 at medium reasoning on real data, and a flat 6,000 would give 52 USD with a flat overview cap of 1,500, so the
 overviews' total is held to 122,000 tokens; earlier caps gave 33 USD with a flat 3,000 / 1,500 / 1,000, 19 USD with
 1,000 / 400 / 600, and 12.60 USD on the real 30 days; a flat 6,000 / 2,000 / 1,500 would give 48.6 and a flat 8,000 /
-3,000 / 2,000 would give 61, over the limit.) In normal use the ceiling is far away: the real Topic of 233 rows cost
+3,000 / 2,000 would give 61, over the target.) In normal use the target is far away: the real Topic of 233 rows cost
 about 0.005 USD a day with reasoning on.
 
-**Enforcement.** The ceiling is there for what the estimate cannot see: a price change, another model in the config, a
-bug that loops. Before every call the plugin adds this month's recorded spend to the call's maximum cost (input at the
-upper-bound rates plus the full output allowance at the configured prices). If that would pass `monthly_budget_usd`
-(default 50), it makes no more model calls until the next Beijing month: the remaining Topics of the day get no summary
-and a warning is logged. After every call the real `usage` (input, cached input, output including reasoning) is priced
-and added to the month's spend, which is saved to disk at once. Because every call is checked in advance, the overshoot
-is limited to one call's estimate error, under two cents (a call of 49,000 tokens with a full 16,000-token answer costs
-0.0129 USD; at the upper-bound estimate it is checked as at most about 0.015 USD). Retries are counted like any call.
-
-No downgrade path (text-only mode when the money runs low): with the worst month at 49.4 USD it would be code
-for a case that should not happen.
+**No automatic stop.** The 50 USD is the target the caps above are sized to, not a limit the plugin enforces: it keeps
+summarizing when a month's spend passes it, and `monthly_budget_usd` is no longer a setting (a config file that still
+has it loads fine; the key is ignored). What remains is the record: after every call the real `usage` (input, cached
+input, output including reasoning) is priced at the configured prices and added to the month's spend, which is saved to
+disk at once and shown on the web page. A call that left no usage (a transport error after the request was sent, a
+reply without `usage`) is added at its maximum cost: input at the upper-bound rates plus the full output allowance.
+Retries are counted like any call. A price change, another model in the config or a bug that loops is therefore seen
+on the page, not stopped.
 
 ## 7. Links back to the original messages
 
@@ -300,7 +296,6 @@ are never written.
 - **Send fails** (no rights in that Topic or General, Topic closed): logged, recorded as failed, not retried. The
   group overview leaves that Topic out. If a later message of a long summary fails, the rest are not sent and the
   ones already sent stay.
-- **Budget stop:** see section 6.
 - **Re-running a day:** delete that day from `state.json` and restart EFB; this works only for yesterday. Older
   days are not re-run.
 
@@ -312,9 +307,9 @@ first message's id (null for a dry run or a failed first send), `dry_run`, the t
 model call behind the summary (a long day's notes and its final call count together) of calls, input, cached, output
 and reasoning tokens, cost and how many replies were cut at the cap. A call that was charged but left no usage (a
 transport error after the request was sent, a reply without `usage`) counts as a call with no tokens, at the cost
-charged to the budget, and as cut. The journal keeps only errors, so this is where a summary's cost and cut replies
-can be read afterwards; `Model._call` adds to a tally that `Digest` passes in. It is not the budget's source (that is
-`state.json`). A record from before `usage` existed has none. The history is a separate file from `state.json`: the
+charged to the month's spend, and as cut. The journal keeps only errors, so this is where a summary's cost and cut replies
+can be read afterwards; `Model._call` adds to a tally that `Digest` passes in. The month's spend is kept in
+`state.json`, not read from here. A record from before `usage` existed has none. The history is a separate file from `state.json`: the
 state is the plugin's memory of what is done and is overwritten each day, the history is what the user reads and only
 grows (about 13 summaries of a few KB per busy chat-day, a few MB a year, so no retention or database).
 The rendered HTML is stored rather than the model's answer so the page shows exactly what Telegram got;
@@ -355,7 +350,6 @@ base_url: https://api.openai.com/v1
 model: gpt-6-luna               # also shown in the header line
 reasoning_effort: medium        # sent as reasoning.effort; null leaves the field out for gateways that reject it
 run_at: "00:30"                 # Beijing time
-monthly_budget_usd: 50
 price_per_million: {input: 0.10, cached_input: 0.01, output: 0.50}   # must match model
 dry_run: false                  # true: record the messages in history.jsonl instead of sending
 web_port: 8765                  # history page on 127.0.0.1; null = off
@@ -382,20 +376,19 @@ Measured as non-blank lines that are not comments, docstrings included:
 
 | file | holds | lines |
 |---|---|---:|
-| `__init__.py` | config, thread, schedule, state, rendering, sending, overview, `/digest` command, switches | 341 |
-| `model.py` | parts, model calls, budget | 241 |
+| `__init__.py` | config, thread, schedule, state, rendering, sending, overview, `/digest` command, switches | 331 |
+| `model.py` | parts, model calls, spend | 231 |
 | `rows.py` | reading rows, Topic resolution, aggregates, link cards, images: fetch, dedup, resize | 150 |
-| `web.py` | web page | 112 |
+| `web.py` | web page | 110 |
 | `history.py` | history file and its reader | 29 |
-| **plugin code** (826 without docstrings) | | **873** |
-| tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge) | | 744 |
-| README (install, enable, dry run, web page) | | 110 |
+| **plugin code** (804 without docstrings) | | **851** |
+| tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge) | | 729 |
+| README (install, enable, dry run, web page) | | 96 |
 
 Proposed, not built:
 
 - a frame from GIFs and animated stickers instead of a placeholder;
 - skipping near-identical images (same meme re-encoded), beyond identical files;
-- a text-only mode before the budget stop;
 - more bot commands (summarize a chosen date, re-run), a command menu, backfilling older days;
 - reply and forward context in the input;
 - memory across days;
