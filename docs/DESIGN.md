@@ -174,7 +174,8 @@ Topic-day, at a size where screenshot text and meme captions can be read, whethe
   sent as a file often carries a second image (an HDR gain map or depth map; 16 of 200 sampled JPEG files), and the
   photo itself is sent. The kind is read from the bytes, not the MIME type
   ETM records: for an animation or video sticker sent from Telegram, ETM records `image/gif` (its converted copy) while
-  the file id still names Telegram's MP4 or WebM, as all 10 video sticker rows of 2026-11-16 to 12-15 do. The prompt asks the model to take what a picture shows (scene and the text in it)
+  the file id still names Telegram's MP4 or WebM, as all 10 video sticker rows of 2026-11-16 to 12-15 do. The prompt
+  asks the model to take what a picture shows (scene and the text in it)
   as part of the conversation whether or not anyone writes about it.
 - **Left out, with a placeholder** (counts from all bridged groups, 2026-11-16 to 12-15):
   - animated stickers (`.tgs`, `[动图]`): 0 rows; rendering Lottie is not worth a dependency.
@@ -389,7 +390,7 @@ Measured as non-blank lines that are not comments, docstrings included:
 | `history.py` | history file and its reader | 29 |
 | **plugin code** (852 without docstrings) | | **910** |
 | tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge) | | 781 |
-| README (install, enable, dry run, web page) | | 97 |
+| README (install, enable, dry run, web page) | | 107 |
 
 Proposed, not built:
 
