@@ -604,7 +604,7 @@ NOTES = [
     (
         "第 2 部分笔记：\n本日群聊总结如下：\n\n"
         "1. 21:35—21:44，群友聊淘宝省钱卡和频道券。相关消息：[省钱卡](m377)、[频道券](m382)\n\n"
-        "2. 时间：21:45—21:52，晓夏分享新周边企划。相关消息：[周边企划](m392)"
+        "2. 时间：21:45—21:52。相关消息：[周边企划](m392)"
     ),
 ]
 
@@ -614,11 +614,11 @@ def test_note_items_the_final_text_does_not_cite_are_added_to_a_closing_point():
         "本日群聊总结如下：\n\n1. 耳机进水后改买普通款 [进水](m1) [改买](m5)\n\n2. 省钱卡 [省钱卡](m377) [另一个](m390)"
     )
     text = with_missed_subjects(final, NOTES)
-    assert text == final + "\n\n3. 另外：有人问空白CD是什么（[空白CD解释](m8)）；晓夏分享新周边企划（[周边企划](m392)）"
+    assert text == final + "\n\n3. 另外：有人问空白CD是什么（[空白CD解释](m8)）；周边企划（[周边企划](m392)）"
 
     closing = final + "\n\n3. 另外：开票 [开票](m500)。"  # an existing closing point is extended
     assert with_missed_subjects(closing, NOTES).endswith(
-        "[开票](m500)；有人问空白CD是什么（[空白CD解释](m8)）；晓夏分享新周边企划（[周边企划](m392)）"
+        "[开票](m500)；有人问空白CD是什么（[空白CD解释](m8)）；周边企划（[周边企划](m392)）"
     )
     assert with_missed_subjects(final + " [a](m8) [b](m392)", NOTES) == final + " [a](m8) [b](m392)"  # nothing missed
 

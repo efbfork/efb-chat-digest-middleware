@@ -72,7 +72,10 @@ def with_missed_subjects(final: str, notes: list[str]) -> str:
             links = list(CITATION.finditer(item))
             if not links or cited & {link[1] for link in links}:
                 continue
-            title = re.split(r"[，。,.；;]", re.sub(r"^(时间[：:])?[\d:—–~\s-]+[，,：:]?\s*", "", item), 1)[0][:30]
+            title = (
+                re.split(r"[，。,.；;]", re.sub(r"^(时间[：:])?[\d:—–~\s-]+[，,：:]?\s*", "", item), 1)[0][:30]
+                or re.search(r"\[([^\]]*)\]", item)[1]
+            )
             missed.append(f"{title}（{' '.join(link[0] for link in links[:2])}）")
     if not missed:
         return final
