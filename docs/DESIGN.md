@@ -180,9 +180,11 @@ in each answer's `usage` and are what the month's spend records.
   copied the notes' time blocks, so one subject (earphones, albums) sat in four to seven points of a day. It is one
   paragraph in that call's prompt, with no extra call; a separate call that regroups the notes cost 2.5 times as much,
   still split one subject and lost the descriptive link labels. A single-call day is not grouped.
-- The final call is also told to label each citation with a few words on what it cites. With the reference's
+- Every summary call, single-call days included, is told to label each citation with a few words on what it cites.
+  With the reference's
   `[引用1](m12)` wording it labelled every citation "引用N" in 2 of the 3 runs with the paragraph above on a real 436-row
-  day (90 of 90 in one); with this wording, 0 of 138 in 2 runs.
+  day (90 of 90 in one); with this wording, 0 of 138 in 2 runs. On an 81-row single-call Topic-day the
+  same wording gave 0 generic labels in 59 in 2 runs.
 
 In the 30 days before this was written the most parts of one Topic-day was 10 (2,404 rows, 1,812 images), the densest
 part held 500 rows of short messages (742 when cut at the limit), and a busy day of all chats had 43 to 54 notes. Of the
