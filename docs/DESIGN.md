@@ -99,7 +99,8 @@ forwarded. The work runs in a thread (`asyncio.to_thread`, like ETM's own callba
 
 `on` also summarizes yesterday for what it switched on, in a background thread, so Telegram updates are not held up.
 The reply comes first and says what will happen: how many Topics have more than 10 rows, whether an overview follows,
-or why nothing does (10 rows or fewer; a Topic bound to a private chat, whose rows are never read; no `api_key`; all already posted, the group overview included). Only a new message runs the command, not an
+or why nothing does (10 rows or fewer; a Topic bound to a private chat, whose rows are never read; no `api_key`; all
+already posted, the group overview included). Only a new message runs the command, not an
 edit of an old one. That run and the daily run take one lock, so they never interleave; both reuse the day's posted
 message ids (section 9), so a repeat `on` or the daily run posts nothing twice. The `on` run does not mark the day
 done: typed before `run_at`, the daily run still covers everything else that is on. An `on` run that waited past
@@ -112,7 +113,7 @@ Each model call gets at most **49,000 input tokens**. Why: the model accepts far
 where models lose detail, and a fixed size keeps each call's cost and worst case predictable.
 
 The output cap (`max_output_tokens`) is a total that includes the model's reasoning tokens, and it follows what the call
-has to write: a Topic summary gets **3,500 + 4 per row + 0.05 per token of the day**, a note **600 + 0.22 per token of
+has to write: a Topic summary gets **3,300 + 4 per row + 0.05 per token of the day**, a note **600 + 0.22 per token of
 its part** (counted at the measured rates below; about 11,000 for a full part), both **at most 16,000**, and the group
 overview **400 + 300 per summarized Topic**. A first version allowed 1,000 tokens in all, and a busy Topic-day came back
 with too few points; the next one allowed a flat 3,000, sized so that a summary fits one Telegram message, which long
@@ -124,7 +125,7 @@ five busy real days of one Topic, run as one day of 2,586 rows, cut 3 of 11 note
 it reasoning) and all 3 notes of parts of 750 to 890 rows; given room, notes of these parts used up to 8,097 (3,431
 reasoning), and one of 211 rows was cut at 8,330 (2,000 + 30 per row). The same part needed 6,246 in one run and more
 than 8,330 in another, while parts of 3 to 4 times the rows needed no more than 9,936: a note's length follows its
-content, so its room grows with the part's tokens. The cost bound (section 6) multiplies a note's base by up to 127
+content, so its room grows with the part's tokens. The cost bound (section 6) multiplies a note's base by up to 189
 notes a day, but its per-token part only by the day's tokens, so the base stays small. A summary in one call needs less:
 on real Topic-days of 49 to 238 rows it used 1,327 to 3,538 (153 rows, 1,974 of it reasoning; the 49-row day once used
 3,221, 2,443 of it reasoning), which is what its base is for. A summary written from notes needs more than one call on
@@ -198,29 +199,37 @@ cheaply and only once.
 
 **Worst case.** Assume every day of a 31-day month is the busiest day seen (16,718 rows, 1.93 M characters, 7,114
 distinct images over 244 Topic-days), at the upper-bound rates (1 token per character, 308 per image, 12 per row) and
-with every answer as long as its cap, reasoning included. The summaries' caps add up to at most 244 × 3,500 + 4 × 16,718
-rows + 0.05 × 3.09 M tokens = 0.854 + 0.067 + 0.155 = 1.075 M tokens and the notes' caps to at most 127 × 600 + 0.22 ×
-3.09 M = 0.756 M (a row is in one summary and one note at most, and the day has 3.09 M tokens at the measured rates; the
-16,000 maximum only lowers both); overviews cap at 400 + 300 per Topic. At most 127 notes a day (twice the day's
-estimate at the measured rates, 3.09 M tokens, over the 48,700 that fit in a part; cutting a day evenly makes no more
-parts than cutting at the limit) and at most 122 overviews (one per two Topics), so 493 calls:
+with every answer as long as its cap, reasoning included. The summaries' caps add up to at most 244 × 3,300 + 4 × 16,718
+rows + 0.05 × 3.09 M tokens = 0.805 + 0.067 + 0.155 = 1.027 M tokens and the notes' caps to at most 189 × 600 + 0.22 ×
+3.09 M = 0.793 M (a row is in one summary and one note at most, and the day has 3.09 M tokens at the measured rates; the
+16,000 maximum only lowers both); overviews cap at 400 + 300 per Topic.
+
+At most 189 notes a day. A day is cut into as many parts as cutting at the limit of 48,700 tokens makes (cutting evenly
+makes no more), and that cut starts a new part only when the next row does not fit, so any two neighbouring parts hold
+more than 48,700 tokens together. A Topic of 2k or 2k + 1 parts therefore holds more than k × 48,700 tokens and has at
+most 3k notes. Over all Topics the k add up to at most 63, since 64 × 48,700 = 3.117 M is more than the day's 3.09 M
+tokens, so at most 189 notes, reached only by 63 Topics of just over 48,700 tokens cut into 3 parts each. Real busy days
+have 43 to 54. With at most 122 overviews (one per two Topics) that makes 555 calls:
 
 | per day | tokens | USD |
 |---|---:|---:|
 | input: text 1.93 M + images 7,114 × 308 = 2.19 M + row overhead 16,718 × 12 = 0.20 M | 4.32 M | 0.4320 |
-| input: instructions 493 × 300 = 0.148 M, notes read 0.756 M, summaries read 1.075 M | 1.979 M | 0.1979 |
-| output: summaries 1.075 M, notes 0.756 M, overviews 122 × 400 + 244 × 300 = 0.122 M | 1.953 M | 0.9767 |
-| total | | 1.6066 |
+| input: instructions 555 × 300 = 0.167 M, notes read 0.793 M, summaries read 1.027 M | 1.986 M | 0.1986 |
+| output: summaries 1.027 M, notes 0.793 M, overviews 122 × 400 + 244 × 300 = 0.122 M | 1.942 M | 0.9709 |
+| total | | 1.6015 |
 
 The overview line: at most 122 overviews and 244 Topics a day, so 122 × 400 + 244 × 300 = 48,800 + 73,200 = 122,000
 tokens, the same as 122 × 1,000 with a flat cap. A group with more Topics per overview has fewer overviews, so this
 is the highest it gets.
 
 At GPT-6 Luna prices (0.10 USD per 1 M input, 0.01 cached, 0.50 output; reasoning is output and sits inside every cap,
-so it is counted) that is about **49.8 USD a month** (1.6066 × 31 = 49.80), under the 50 USD target. (Summaries at 12
-per row with nothing per token gave 49.4 USD but cut the final call of a day of few long rows (section 4); notes at
-4,000 + 20 per row with summaries at 2,500 + 20 gave 49.0 USD but left a summary of 49 real rows 259 tokens under its
-cap, and notes at 2,000 + 30 per row cost the same as now but cut a note (section 4); a flat note cap of 5,200 with
+so it is counted) that is about **49.65 USD a month** (1.6015 × 31 = 49.65), under the 50 USD target. (This bound
+counted 127 notes before, twice the day's tokens over 48,700; a day whose very long rows leave parts half empty can have
+more: at 189 notes a summary base of 3,500 gives 50.55 USD, hence 3,300, which still leaves every measured summary room
+(section 4). The other figures here were counted with 127 notes. Summaries at 12 per row with nothing per token gave
+49.4 USD but cut the final call of a day of few long rows (section 4); notes at 4,000 + 20 per row with summaries at
+2,500 + 20 gave 49.0 USD but left a summary of 49 real rows 259 tokens under its cap, and notes at 2,000 + 30 per row
+gave the notes the same total as 600 + 0.22 per token but cut a note (section 4); a flat note cap of 5,200 with
 summaries at 4,000 + 10 per row gave 49.3 USD but cut notes of busy parts (section 4); a note cap of 2,000 gave 42.7 USD
 but ran out at medium reasoning on real data, and a flat 6,000 would give 52 USD with a flat overview cap of 1,500, so
 the overviews' total is held to 122,000 tokens; earlier caps gave 33 USD with a flat 3,000 / 1,500 / 1,000, 19 USD with

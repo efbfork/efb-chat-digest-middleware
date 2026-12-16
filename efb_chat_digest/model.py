@@ -22,7 +22,7 @@ TEXT_RATE, IMAGE_TOKENS = 0.7, 216
 WORST_TEXT_RATE, WORST_IMAGE_TOKENS = 1, 308
 # Output caps are totals: reasoning tokens count inside them. A summary gets room by its rows and tokens, a note
 # by its tokens.
-SUMMARY_BASE, SUMMARY_PER_ROW, SUMMARY_PER_TOKEN, OUT_MAX = 3500, 4, 0.05, 16000
+SUMMARY_BASE, SUMMARY_PER_ROW, SUMMARY_PER_TOKEN, OUT_MAX = 3300, 4, 0.05, 16000
 NOTE_BASE, NOTE_PER_TOKEN, OVERVIEW_BASE, OVERVIEW_PER_TOPIC = 600, 0.22, 400, 300
 CUT_NOTE = "\n（以上内容因模型输出达到上限而被截断）"
 ATTEMPTS, RETRY_PAUSE = 3, 20
@@ -77,7 +77,7 @@ def overview_cap(topics: int) -> int:
 
 
 def split_parts(rows: list[Row]) -> list[list[Row]]:
-    """As few parts as fit a call, as even as they can be: a short last part would leave its note too little room."""
+    """As few parts as fit a call, the largest as small as it can be: cut at the limit, a last part can be one row."""
     sizes = [row_tokens(row) for row in rows]
 
     def cut(limit: int) -> list[list[Row]]:

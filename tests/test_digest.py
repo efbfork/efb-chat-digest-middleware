@@ -369,8 +369,8 @@ def test_long_topic_day_is_cut_into_parts_of_at_most_49k_tokens(etm, tmp_path, i
     sizes = [len(request_text(note)) * TEXT_RATE for note in notes]
     assert max(sizes) <= PART_TOKENS and min(sizes) > 0.95 * max(sizes)  # as few parts as fit, and even
     assert [note["max_output_tokens"] for note in notes] == [9923, 9923, 9923]  # 600 + 0.22 per token of the part
-    # 3,500 + 4 per row + 0.05 per token: 60 rows of 2,119 tokens
-    assert "第 3 部分笔记" in request_text(final) and final["max_output_tokens"] == 10097
+    # 3,300 + 4 per row + 0.05 per token: 60 rows of 2,119 tokens
+    assert "第 3 部分笔记" in request_text(final) and final["max_output_tokens"] == 9897
 
 
 def test_a_day_just_over_one_part_is_cut_in_halves_not_into_a_full_part_and_a_short_one():
@@ -398,7 +398,7 @@ def test_a_day_whose_characters_exceed_the_part_size_but_whose_tokens_fit_is_one
     model = FakeModel()
     make_digest(tmp_path, FakeBot(image), model).run_day(DAY)
 
-    assert [request["max_output_tokens"] for request in model.requests] == [5897]
+    assert [request["max_output_tokens"] for request in model.requests] == [5697]
 
 
 def test_message_keys_written_as_plain_text_after_several_parts_still_become_links(etm, tmp_path, image):
@@ -429,7 +429,7 @@ def test_reasoning_is_sent_by_default_and_left_out_when_null(etm, tmp_path, imag
 
 def test_output_caps_grow_with_the_day_and_stop_at_the_maximum(etm, tmp_path, image):
     row = Row(key="m1", link=None, text="长" * 1000)  # 712 tokens
-    assert [summary_cap([row] * rows) for rows in (0, 49, 400)] == [3500, 5440, 16000]
+    assert [summary_cap([row] * rows) for rows in (0, 49, 400)] == [3300, 5240, 16000]
     assert [note_cap([row] * rows) for rows in (1, 66, 100)] == [756, 10938, 16000]
     busy_day()
     model = FakeModel()

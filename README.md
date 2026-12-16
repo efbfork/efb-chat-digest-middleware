@@ -56,7 +56,7 @@ configured here: a `chats` list from an older version is ignored, and nothing ru
 Some OpenAI-compatible gateways reject the `reasoning` field (HTTP 400, for example "reasoning effort is not
 supported by this Codex model"). For those, set `reasoning_effort: null`; the request then has no `reasoning` field.
 
-Reasoning tokens count inside the output cap: a Topic summary may use 3,500 tokens plus 4 per row and 0.05 per token of
+Reasoning tokens count inside the output cap: a Topic summary may use 3,300 tokens plus 4 per row and 0.05 per token of
 the day, a note 600 plus 0.22 per token of its part, about 11,000 for a full part (both at most 16,000), the overview
 400 plus 300 per Topic it covers. A long day is cut into as few parts as fit 49,000 tokens, of about equal size. A reply
 that stops at its cap is logged as an error and posted with a line saying it was cut (a note cut at its cap is passed on
