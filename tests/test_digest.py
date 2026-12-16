@@ -29,7 +29,7 @@ from telegram.request import HTTPXRequest
 import efb_chat_digest
 from efb_chat_digest import ChatDigestMiddleware, Digest, _linked, render, utf16_len
 from efb_chat_digest.history import add_history, read_history
-from efb_chat_digest.model import CUT_NOTE, PART_TOKENS, TEXT_RATE, Model, summary_cap
+from efb_chat_digest.model import CUT_NOTE, PART_TOKENS, TEXT_RATE, Model, note_cap, summary_cap
 from efb_chat_digest.rows import Row, load_image, read_day
 from efb_chat_digest.web import serve
 
@@ -368,8 +368,8 @@ def test_long_topic_day_is_cut_into_parts_of_at_most_49k_tokens(etm, tmp_path, i
     assert len(notes) == 3
     sizes = [len(request_text(note)) * TEXT_RATE for note in notes]
     assert max(sizes) <= PART_TOKENS and sizes[0] > PART_TOKENS - 3200  # cut at the limit, not before
-    assert [note["max_output_tokens"] for note in notes] == [5200] * 3
-    assert "第 3 部分笔记" in request_text(final) and final["max_output_tokens"] == 4600  # 4,000 + 10 per row, 60 rows
+    assert [note["max_output_tokens"] for note in notes] == [10855, 10855, 8058]  # 600 + 0.22 per token of the part
+    assert "第 3 部分笔记" in request_text(final) and final["max_output_tokens"] == 4220  # 3,500 + 12 per row, 60 rows
 
 
 def test_a_two_part_summarys_record_sums_its_three_calls_and_an_overview_has_its_own(etm, tmp_path, image):
@@ -392,7 +392,7 @@ def test_a_day_whose_characters_exceed_the_part_size_but_whose_tokens_fit_is_one
     model = FakeModel()
     make_digest(tmp_path, FakeBot(image), model).run_day(DAY)
 
-    assert [request["max_output_tokens"] for request in model.requests] == [4600]
+    assert [request["max_output_tokens"] for request in model.requests] == [4220]
 
 
 def test_message_keys_written_as_plain_text_after_several_parts_still_become_links(etm, tmp_path, image):
@@ -422,7 +422,9 @@ def test_reasoning_is_sent_by_default_and_left_out_when_null(etm, tmp_path, imag
 
 
 def test_output_caps_grow_with_the_day_and_stop_at_the_maximum(etm, tmp_path, image):
-    assert [summary_cap([None] * rows) for rows in (0, 233, 1200, 1951)] == [4000, 6330, 16000, 16000]
+    assert [summary_cap([None] * rows) for rows in (0, 49, 233, 1200)] == [3500, 4088, 6296, 16000]
+    row = Row(key="m1", link=None, text="长" * 1000)  # 712 tokens
+    assert [note_cap([row] * rows) for rows in (1, 66, 100)] == [756, 10938, 16000]
     busy_day()
     model = FakeModel()
     make_digest(tmp_path, FakeBot(image), model).run_day(DAY)
@@ -505,6 +507,25 @@ def test_a_note_cut_at_the_cap_reaches_the_final_call_without_the_reader_facing_
     assert "第 2 部分笔记：\n半条笔记" in request_text(bodies[-1]) and CUT_NOTE not in request_text(bodies[-1])
 
 
+def test_an_empty_note_is_left_out_and_the_summary_is_written_from_the_others(caplog):
+    bodies = []
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        empty = "第 1 部分" in bodies[-1]["instructions"]
+        return reply(status="incomplete" if empty else "completed", text="" if empty else "笔记")(request)
+
+    caplog.set_level(logging.ERROR)
+    rows = [Row(key=f"m{n}", link=None, text="长" * 40000) for n in (1, 2)]
+    assert make_model(handler).summarize(rows, lambda row: None) == "笔记"
+
+    final = request_text(bodies[-1])
+    assert len(bodies) == 3 and "第 2 部分笔记：\n笔记" in final and "第 1 部分" not in final
+    assert "Note 1 of 2 came back empty" in caplog.text
+    with pytest.raises(ValueError, match="no text"):  # with no note at all there is nothing to summarize
+        make_model(reply(status="incomplete", text="")).summarize(rows, lambda row: None)
+
+
 def test_a_reply_cut_before_any_text_is_an_error(caplog):
     caplog.set_level(logging.ERROR)
     with pytest.raises(ValueError, match="no text"):
@@ -542,7 +563,7 @@ def test_a_charged_call_without_usage_counts_in_the_tally_as_incomplete_with_no_
 def test_budget_stops_calls_before_they_could_pass_the_limit(etm, tmp_path, image):
     busy_day()
     bot, model = FakeBot(image), FakeModel(input_tokens=5000)  # each call costs 0.00055 USD
-    make_digest(tmp_path, bot, model, monthly_budget_usd=0.0025).run_day(DAY)
+    make_digest(tmp_path, bot, model, monthly_budget_usd=0.0022).run_day(DAY)
 
     assert len(model.requests) == 1 and len(bot.sent) == 1
     month = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).strftime("%Y-%m")

@@ -20,9 +20,9 @@ ROW_TOKENS = 12
 # budget check uses an upper bound (1 per character, 308 per image: a full 512x512 image).
 TEXT_RATE, IMAGE_TOKENS = 0.7, 216
 WORST_TEXT_RATE, WORST_IMAGE_TOKENS = 1, 308
-# Output caps are totals: reasoning tokens count inside them. A summary gets room by the size of its day.
-SUMMARY_BASE, SUMMARY_PER_ROW, SUMMARY_MAX = 4000, 10, 16000
-NOTE_OUT, OVERVIEW_BASE, OVERVIEW_PER_TOPIC = 5200, 400, 300
+# Output caps are totals: reasoning tokens count inside them. A summary gets room by its rows, a note by its tokens.
+SUMMARY_BASE, SUMMARY_PER_ROW, OUT_MAX = 3500, 12, 16000
+NOTE_BASE, NOTE_PER_TOKEN, OVERVIEW_BASE, OVERVIEW_PER_TOPIC = 600, 0.22, 400, 300
 CUT_NOTE = "\n（以上内容因模型输出达到上限而被截断）"
 ATTEMPTS, RETRY_PAUSE = 3, 20
 
@@ -67,7 +67,11 @@ def row_tokens(row: Row, worst: bool = False) -> int:
 
 
 def summary_cap(rows: list[Row]) -> int:
-    return min(SUMMARY_MAX, SUMMARY_BASE + SUMMARY_PER_ROW * len(rows))
+    return min(OUT_MAX, SUMMARY_BASE + SUMMARY_PER_ROW * len(rows))
+
+
+def note_cap(part: list[Row]) -> int:
+    return min(OUT_MAX, NOTE_BASE + int(NOTE_PER_TOKEN * sum(row_tokens(row) for row in part)))
 
 
 def overview_cap(topics: int) -> int:
@@ -129,11 +133,16 @@ class Model:
                 SUMMARY + "\n\n" + NOTE.format(number, len(parts)),
                 self._content(part, load_image),
                 self._estimate(part),
-                NOTE_OUT,
+                note_cap(part),
                 tally,
-                mark_cut=False,
+                note=True,
             )
-            notes.append(f"第 {number} 部分笔记：\n{note}")
+            if note:
+                notes.append(f"第 {number} 部分笔记：\n{note}")
+            else:
+                log.error("Note %s of %s came back empty; the summary is written without that part", number, len(parts))
+        if not notes:
+            raise ValueError("The model returned no text.")
         text = "\n\n".join(notes)
         return self._call(
             SUMMARY + FROM_NOTES,
@@ -188,11 +197,12 @@ class Model:
         estimate: int,
         max_out: int,
         tally: dict | None = None,
-        mark_cut: bool = True,
+        note: bool = False,
     ) -> str:
         """Check the worst cost of this call against the month's spending before every attempt.
 
-        A reply cut at the cap gets the cut marker unless ``mark_cut`` is false (a note, which only the final call reads).
+        A reply cut at the cap gets the cut marker and an empty reply is an error, except for a ``note``: only the final
+        call reads it, which goes on without an empty one.
         """
         month = datetime.datetime.now(BEIJING).strftime("%Y-%m")
         spend = self.state.setdefault("spend", {})
@@ -261,8 +271,8 @@ class Model:
         count(tally, usage["input_tokens"], cached, usage["output_tokens"], reasoning, cost, status != "completed")
         if status != "completed":  # for example max_output_tokens: the reply was cut off
             log.error("Model reply is %s (%s), cap %s tokens", status, data.get("incomplete_details"), max_out)
-            if answer and mark_cut:
+            if answer and not note:
                 answer += CUT_NOTE
-        if not answer:
+        if not answer and not note:
             raise ValueError("The model returned no text.")
         return answer
