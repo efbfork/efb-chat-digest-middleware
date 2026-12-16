@@ -37,6 +37,7 @@ DAY = datetime.date(2026, 12, 14)  # Beijing; starts 2026-12-13 16:00 UTC
 HIKING = "qq.cqhttp 1001"  # Topic 5 through topicassoc only
 GAMES = "qq.cqhttp 1002"  # rows carry thread id 7
 ALICE = "qq.cqhttp 2001"  # a private chat bound to Topic 9
+BOB = "qq.cqhttp 42 1001"  # the member every incoming test row comes from
 ANSWER = "本日群聊总结如下：\n1. 周末去爬山 [引用1](m1) [编造](m999)"
 OVERVIEW = "本日群聊总结如下：\n1. [爬山群](t1) 周末爬山\n2. [桌游群](t2) 约桌游"
 ADMIN, STRANGER = 111, 222
@@ -94,14 +95,6 @@ def etm(tmp_path):
             slave_chat_name=name,
             slave_chat_type=kind,
         )
-    SlaveChatInfo.create(
-        slave_channel_id="qq.cqhttp",
-        slave_channel_emoji="Q",
-        slave_chat_uid="42",
-        slave_chat_group_id="1001",
-        slave_chat_name="Bob",
-        slave_chat_type="ChatMember",
-    )
     TopicAssoc.create(topic_chat_id=CHAT, message_thread_id="5", slave_uid=HIKING)
     TopicAssoc.create(topic_chat_id=CHAT, message_thread_id="9", slave_uid=ALICE)
     yield
@@ -152,7 +145,13 @@ def aggregate(children):
             "confirmed_text": "\n\n".join(texts),
             "confirmed_ranges": ranges,
             "children": [
-                {"origin_uid": HIKING, "source_id": source_id, "author_name": name, "status": status}
+                {
+                    "origin_uid": HIKING,
+                    "source_id": source_id,
+                    "author_uid": BOB if name == "Bob" else f"qq.cqhttp {name} 1001",
+                    "author_name": name,
+                    "status": status,
+                }
                 for source_id, name, _, _, status in children
             ],
         }
@@ -210,6 +209,7 @@ def test_rows_are_read_per_topic_with_removed_children_and_repeated_photos_handl
     assert first.text == "Bob: 00:01\n周六🏔️去爬山\n\nDan: 00:03\n我带水"
     assert first.link == "https://t.me/c/1234567890/5/100"
     assert photo.image == ("id-same-photo", None)
+    assert photo.text == "Bob: 00:02\n"  # named from the aggregate's author, which no slavechatinfo row backs
     assert repeat.image is None and repeat.text.endswith("[同 m2 的图片]")
     assert card.text == "Bob: 00:04\n看这个\n[路线图] https://example.com/r"
 
@@ -221,10 +221,26 @@ def test_a_message_sent_from_telegram_is_in_the_same_topic_day(etm):
     [topic] = read_day(CHAT, DAY)
 
     assert [row.text for row in topic.rows[:2]] == [
-        "Bob: 00:01\n周六去爬山吗",
+        "42: 00:01\n周六去爬山吗",
         "Telegram 用户: 00:02\n我去，几点集合？",
     ]
     assert topic.rows[2].image == ("id-mine", None)
+
+
+def test_image_rows_of_unseen_members_use_their_number_and_qq_image_codes_become_a_placeholder(etm):
+    add(HIKING, 1, "图 [CQ:image,file=a.jpg,url=https://x.test/a?b=1,subType=0] 好看")
+    add(HIKING, 2, media_type="Photo", photo="p")
+    [topic] = read_day(CHAT, DAY)
+
+    assert [row.text for row in topic.rows] == ["42: 00:01\n图 [图片] 好看", "42: 00:02\n"]
+
+
+def test_telegram_sender_name_comes_from_the_row_and_falls_back_without_it(etm):
+    add(HIKING, 1, "我去", outgoing=True, misc={"telegram_sender_name": "小明"})
+    add(HIKING, 2, "也去", outgoing=True)
+    [topic] = read_day(CHAT, DAY)
+
+    assert [row.text for row in topic.rows] == ["小明: 00:01\n我去", "Telegram 用户: 00:02\n也去"]
 
 
 def test_day_posts_each_topic_and_an_overview_with_only_known_links(etm, tmp_path, image):

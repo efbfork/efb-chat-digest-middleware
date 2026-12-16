@@ -37,9 +37,9 @@ user, where it happens. General's own rows (no thread) follow the group's switch
 
 **Which messages in those chats.** Rows in both directions: messages from the bridged chat and messages people send
 from Telegram into it (`sent_to` is the QQ/WeChat channel, not ETM). A summary missing one side of a conversation is
-wrong. msglog keeps no Telegram user name, so these rows are labelled `Telegram 用户`. Only rows whose source chat
-(`slave_origin_uid`) is a QQ/WeChat *group* according to ETM's `slavechatinfo`. Rows from private chats (DMs) and
-from sources of unknown type are left out.
+wrong. A newer ETM stores the sender's Telegram name in the row's `pickle['telegram_sender_name']`; rows without it
+(older ETM versions) are labelled `Telegram 用户`. Only rows whose source chat (`slave_origin_uid`) is a QQ/WeChat
+*group* according to ETM's `slavechatinfo`. Rows from private chats (DMs) and from sources of unknown type are left out.
 Why: one Telegram forum often holds DM Topics next to group Topics (the largest has 35 group, 144 private and 121
 unknown-type sources). Sending someone's private messages to a model and summarizing them into a group's General
 would leak them. Leaving out unknown types errs on the side of privacy.
@@ -55,9 +55,12 @@ on every row; the fallback then simply finds nothing to do.
 keeps only children with status `active` and slices their text by those offsets. Why: removed and redirected
 children stay in `msglog.text`; reading the plain text would summarize retracted messages.
 
-**Other rows.** Text is the message body; the author name comes from the member's `slavechatinfo` row. A shared
-link card (`pickle['attributes']`) adds its title and URL as text; many link cards have no body at all, so
-without this they would be invisible. Media rows are handled in section 5.
+**Other rows.** Text is the message body. The author name comes from the day's aggregates: each child carries
+`author_uid` (the format of `msglog.slave_member_uid`) and `author_name`, so one pass over the chat's aggregates maps
+uid to name for photo, sticker and link rows too (`slavechatinfo` has no row for QQ group members). A member who wrote
+no aggregated message that day keeps the number from the uid. `[CQ:image,…]` codes in the text become `[图片]`: their
+URLs cost tokens and the model cannot use them. A shared link card (`pickle['attributes']`) adds its title and URL as
+text; many link cards have no body at all, so without this they would be invisible. Media rows are handled in section 5.
 
 **Not read.** The plugin's own summaries are sent outside `msglog`, so they never come back as chat the next day.
 A Topic-day with 10 rows or fewer gets no summary, the same cut-off the reference bot uses for groups: a summary of two messages is
@@ -337,8 +340,8 @@ Proposed, not built:
 
 ## 13. Dependence on ETM
 
-No ETM change is needed. The plugin reads ETM's models (`msglog`, `topicassoc`, `slavechatinfo`), the aggregate
-payload in `pickle`, and uses `bot_manager.get_file` and `bot_manager.send_message`. The cost of not owning these
+No ETM change is required (the Telegram sender name above only appears once ETM stores it). The plugin reads
+ETM's models (`msglog`, `topicassoc`, `slavechatinfo`), the aggregate payload in `pickle`, and uses `bot_manager.get_file` and `bot_manager.send_message`. The cost of not owning these
 is that an ETM refactor can break the plugin; the tests build ETM's own tables, so a schema change fails them
 rather than production. The README names the oldest ETM commit tested. Python 3.10 or newer, matching the
 production environment.

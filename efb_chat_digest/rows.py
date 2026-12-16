@@ -7,6 +7,7 @@ import datetime
 import io
 import logging
 import pickle
+import re
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,6 +25,7 @@ ANIMATED_TYPES = {"Animation", "AnimatedSticker", "VideoSticker"}
 ANIMATED_MIMES = {"image/gif", "application/x-tgsticker", "video/webm"}
 PLACEHOLDERS = {"Video": "[视频]", "Video_note": "[视频]", "Voice": "[语音]", "Audio": "[音频]", "Document": "[文件]"}
 IMAGE_SIZE = (512, 512)
+CQ_IMAGE = re.compile(r"\[CQ:image,[^\]]*\]")
 
 
 @dataclass
@@ -77,7 +79,14 @@ def read_day(chat: str, day: datetime.date) -> list[Topic]:
             )
             .order_by(MsgLog.time)
         )
-        names: dict[str, str] = {}
+        # Image and text rows name their author by uid; the day's aggregates carry uid and name together.
+        names = {
+            child["author_uid"]: child["author_name"]
+            for row in rows
+            if row.aggregate
+            for child in row.aggregate["children"]
+            if child.get("author_uid") and child.get("author_name")
+        }
         topics: dict[str | None, Topic] = {}
         seen: dict[tuple[str | None, str], str] = {}
         for row in rows:
@@ -105,34 +114,33 @@ def _body(row: MsgLog, names: dict[str, str]) -> str:
         # Each child's slice already reads "Name: HH:MM\nbody"; removed and moved children are left out.
         active = {(c["origin_uid"], c["source_id"]) for c in aggregate["children"] if c["status"] == "active"}
         encoded = aggregate["confirmed_text"].encode("utf-16-le")
-        return "\n\n".join(
-            encoded[r["start"] * 2 : r["end"] * 2].decode("utf-16-le")
-            for r in aggregate["confirmed_ranges"]
-            if (r["origin_uid"], r["source_id"]) in active
+        return CQ_IMAGE.sub(
+            "[图片]",
+            "\n\n".join(
+                encoded[r["start"] * 2 : r["end"] * 2].decode("utf-16-le")
+                for r in aggregate["confirmed_ranges"]
+                if (r["origin_uid"], r["source_id"]) in active
+            ),
         )
-    body = row.text or ""
+    body = CQ_IMAGE.sub("[图片]", row.text or "")
     misc = pickle.loads(bytes(row.pickle)) if row.pickle else {}
     card = misc.get("attributes")  # one MessageAttribute; only a link card has a URL
     if getattr(card, "url", None):
         body += f"\n[{getattr(card, 'title', '') or ''}] {card.url}"
     time = row.time.replace(tzinfo=datetime.timezone.utc).astimezone(BEIJING).strftime("%H:%M")
-    # A row sent from Telegram into the chat has no Telegram user name in msglog; its member is only "You".
-    name = _member_name(row.slave_member_uid, names) if row.sent_to == MASTER else "Telegram 用户"
+    # A row sent from Telegram into the chat has "You" as its member; ETM stores the sender's name in the pickle.
+    name = (
+        _member_name(row.slave_member_uid, names)
+        if row.sent_to == MASTER
+        else misc.get("telegram_sender_name") or "Telegram 用户"
+    )
     return f"{name}: {time}\n{body}"
 
 
 def _member_name(uid: str | None, names: dict[str, str]) -> str:
     if not uid:
         return "?"
-    if uid not in names:
-        channel, member, *group = uid.split(" ", 2)
-        info = SlaveChatInfo.get_or_none(
-            SlaveChatInfo.slave_channel_id == channel,
-            SlaveChatInfo.slave_chat_uid == member,
-            SlaveChatInfo.slave_chat_group_id == (group[0] if group else None),
-        )
-        names[uid] = (info.slave_chat_alias or info.slave_chat_name) if info else member
-    return names[uid]
+    return names.get(uid) or uid.split(" ")[1]
 
 
 def _media(row: MsgLog) -> str | None:
