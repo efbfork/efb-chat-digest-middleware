@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import datetime
 import logging
-import re
 import time
 from collections.abc import Callable
 
@@ -56,35 +55,6 @@ OVERVIEW = """你是一个专业的群聊概括助手。下面是同一个群里
 2. 用话题编号链接到对应的总结，格式为：[话题名](t1)
 3. 只写纯文本和上面的链接，不要用其他格式
 4. 开头使用"本日群聊总结如下：\""""
-
-
-CITATION = re.compile(r"\[[^\]]*\]\((m\d+)\)")
-
-
-def with_missed_subjects(final: str, notes: list[str]) -> str:
-    """The final call sometimes leaves out a subject of the notes. Each note item none of whose messages the final
-    text cites is added, briefly and with its first two citations, to the closing "另外：" point (made if absent)."""
-    cited = set(CITATION.findall(final))
-    missed = []
-    for note in notes:
-        for item in re.split(r"\n\s*(?=\d+\.\s)", note):
-            item = re.sub(r"^\d+\.\s*", "", item.strip())
-            links = list(CITATION.finditer(item))
-            if not links or cited & {link[1] for link in links}:
-                continue
-            title = (
-                re.split(r"[，。,.；;]", re.sub(r"^(时间[：:])?[\d:—–~\s-]+[，,：:]?\s*", "", item), 1)[0][:30]
-                or re.search(r"\[([^\]]*)\]", item)[1]
-            )
-            missed.append(f"{title}（{' '.join(link[0] for link in links[:2])}）")
-    if not missed:
-        return final
-    extra = "；".join(missed)
-    head, _, last = final.rpartition("\n")
-    if re.match(r"\d+\.\s*另外[:：]", last):
-        return f"{head}\n{last.rstrip('；。 ')}；{extra}"
-    numbers = re.findall(r"^(\d+)\.", final, re.MULTILINE)
-    return f"{final}\n\n{int(numbers[-1]) + 1 if numbers else 1}. 另外：{extra}"
 
 
 def row_tokens(row: Row, worst: bool = False) -> int:
@@ -167,13 +137,12 @@ class Model:
         if not notes:
             raise ValueError("The model returned no text.")
         text = "\n\n".join(notes)
-        final = self._call(
+        return self._call(
             SUMMARY + FROM_NOTES,
             [{"type": "input_text", "text": text}],
             len(text) + INSTRUCTION_TOKENS,
             tally,
         )
-        return with_missed_subjects(final, notes)
 
     def overview(self, text: str, tally: dict | None = None) -> str:
         return self._call(OVERVIEW, [{"type": "input_text", "text": text}], len(text) + INSTRUCTION_TOKENS, tally)
