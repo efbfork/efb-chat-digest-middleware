@@ -31,7 +31,7 @@ from telegram.request import HTTPXRequest
 import efb_chat_digest
 from efb_chat_digest import ChatDigestMiddleware, Digest, _linked, render, rows, utf16_len
 from efb_chat_digest.history import add_history, read_history
-from efb_chat_digest.model import CUT_NOTE, PART_TOKENS, TEXT_RATE, Model, split_parts
+from efb_chat_digest.model import CUT_NOTE, PART_TOKENS, TEXT_RATE, Model, split_parts, with_missed_subjects
 from efb_chat_digest.rows import Row, load_image, read_day, read_links
 from efb_chat_digest.web import serve
 
@@ -591,8 +591,36 @@ def test_only_the_call_that_merges_notes_is_told_to_group_them_by_subject(etm, t
     make_digest(tmp_path, FakeBot(image), model).run_day(DAY)
 
     *notes, final = [request["instructions"] for request in model.requests]
-    assert "归到一起" in final and "很小的主题" in final
+    assert "归到一起" in final
     assert not any("归到一起" in instructions for instructions in notes)
+
+
+NOTES = [
+    (
+        "第 1 部分笔记：\n本日群聊总结如下：\n\n"
+        "1. 00:17—00:57，hey风的耳机进水，打算买联名款。相关消息：[耳机进水](m1)、[延迟与价格](m3)\n\n"
+        "2. 00:58—01:02，有人问空白CD是什么，群友说是刻录专用盘。相关消息：[空白CD解释](m8)"
+    ),
+    (
+        "第 2 部分笔记：\n本日群聊总结如下：\n\n"
+        "1. 21:35—21:44，群友聊淘宝省钱卡和频道券。相关消息：[省钱卡](m377)、[频道券](m382)\n\n"
+        "2. 21:45—21:52，晓夏分享新周边企划。相关消息：[周边企划](m392)"
+    ),
+]
+
+
+def test_note_items_the_final_text_does_not_cite_are_added_to_a_closing_point():
+    final = (
+        "本日群聊总结如下：\n\n1. 耳机进水后改买普通款 [进水](m1) [改买](m5)\n\n2. 省钱卡 [省钱卡](m377) [另一个](m390)"
+    )
+    text = with_missed_subjects(final, NOTES)
+    assert text == final + "\n\n3. 另外：有人问空白CD是什么（[空白CD解释](m8)）；晓夏分享新周边企划（[周边企划](m392)）"
+
+    closing = final + "\n\n3. 另外：开票 [开票](m500)。"  # an existing closing point is extended
+    assert with_missed_subjects(closing, NOTES).endswith(
+        "[开票](m500)；有人问空白CD是什么（[空白CD解释](m8)）；晓夏分享新周边企划（[周边企划](m392)）"
+    )
+    assert with_missed_subjects(final + " [a](m8) [b](m392)", NOTES) == final + " [a](m8) [b](m392)"  # nothing missed
 
 
 def test_a_day_just_over_one_part_is_cut_in_halves_not_into_a_full_part_and_a_short_one():

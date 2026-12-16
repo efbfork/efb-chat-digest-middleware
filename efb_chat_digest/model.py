@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import logging
+import re
 import time
 from collections.abc import Callable
 
@@ -34,9 +35,9 @@ m1
 ====================
 
 请遵循以下指南：
-1. 如果对话包含多个主题，请分条概括，每条一个序号；不要把不相关的主题合并成一条，要按时间顺序覆盖全天的讨论，包括后半段
+1. 如果对话包含多个主题，请分条概括，每条一个序号：同一主题不管在一天里什么时候出现，都只写一条（可以写出它怎么变化），不要因为时间不同就写成几条；也不要把不相关的主题合并成一条；各条按主题第一次出现的时间排序，要覆盖全天的讨论，包括后半段；很小的主题（只有一两条消息）不要丢，也各写一条，一句话即可
 2. 图片紧跟在发它的消息后面（动图给的是中间一帧）；不论文字有没有提到，都要把图片的内容（画面和图中文字）当作对话的一部分来理解和概括
-3. 每一条概括的末尾都要附上它依据的消息引用，每条至少两个，不能省略；引用时只写消息编号，每个编号都写成 [两三个词的说明](m12) 的形式，说明写出它引用的内容，不要写“引用1”这样的序号，也不要把编号直接写在文字里
+3. 每一条概括的末尾都要附上它依据的消息引用，每条至少两个（只有一条消息的小主题可以只引用一条），不能省略；引用时只写消息编号，每个编号都写成 [两三个词的说明](m12) 的形式，说明写出它引用的内容，不要写“引用1”这样的序号，也不要把编号直接写在文字里
 4. 只写纯文本和上面的引用，不要用其他格式
 5. 每一条概括要简洁明了，捕捉对话的主要内容和情绪
 6. 概括的开头使用"本日群聊总结如下："
@@ -44,7 +45,7 @@ m1
 
 FROM_NOTES = """
 你拿到的不是原始对话，而是按时间顺序分段写的笔记。引用时使用笔记里的消息编号；较晚的说法比较早的更准。
-合并前先整理：把笔记里讨论同一主题的条目归到一起，同一主题只写一条总结（可以写出它在一天里怎么变化），各条按主题第一次出现的时间排序；不要因为同一主题出现在不同时间段或不同部分就写成几条。笔记里的每个主题都要写进总结：很小的主题不单独成条，用一句话写进最相近的一条里，不要丢。"""
+合并前先整理：把笔记里讨论同一主题的条目归到一起，同一主题只写一条总结（可以写出它在一天里怎么变化），各条按主题第一次出现的时间排序；不要因为同一主题出现在不同时间段或不同部分就写成几条。笔记里的每个主题都要写进总结：很小的主题（只有一两条消息）不要丢，也不要单独成条：把它们全放进最后一条，以“另外：”开头，每个小主题写一个简短分句，各自附上它的引用。"""
 
 NOTE = """下面是一天群聊记录的第 {} 部分（共 {} 部分），格式同上：每条消息以消息编号开头。
 请用笔记列出这部分讨论过的每一个话题，一个都不要漏，也不要合并不相关的话题：每条写明时间、要点和相关的消息编号（如 m12），图片写明内容。只写纯文本。"""
@@ -55,6 +56,32 @@ OVERVIEW = """你是一个专业的群聊概括助手。下面是同一个群里
 2. 用话题编号链接到对应的总结，格式为：[话题名](t1)
 3. 只写纯文本和上面的链接，不要用其他格式
 4. 开头使用"本日群聊总结如下：\""""
+
+
+CITATION = re.compile(r"\[[^\]]*\]\((m\d+)\)")
+
+
+def with_missed_subjects(final: str, notes: list[str]) -> str:
+    """The final call sometimes leaves out a subject of the notes. Each note item none of whose messages the final
+    text cites is added, briefly and with its first two citations, to the closing "另外：" point (made if absent)."""
+    cited = set(CITATION.findall(final))
+    missed = []
+    for note in notes:
+        for item in re.split(r"\n\s*(?=\d+\.\s)", note):
+            item = re.sub(r"^\d+\.\s*", "", item.strip())
+            links = list(CITATION.finditer(item))
+            if not links or cited & {link[1] for link in links}:
+                continue
+            title = re.split(r"[，。,.；;]", re.sub(r"^[\d:—–-]+[，,]\s*", "", item), 1)[0][:30]
+            missed.append(f"{title}（{' '.join(link[0] for link in links[:2])}）")
+    if not missed:
+        return final
+    extra = "；".join(missed)
+    head, _, last = final.rpartition("\n")
+    if re.match(r"\d+\.\s*另外[:：]", last):
+        return f"{head}\n{last.rstrip('；。 ')}；{extra}"
+    numbers = re.findall(r"^(\d+)\.", final, re.MULTILINE)
+    return f"{final}\n\n{int(numbers[-1]) + 1 if numbers else 1}. 另外：{extra}"
 
 
 def row_tokens(row: Row, worst: bool = False) -> int:
@@ -137,12 +164,13 @@ class Model:
         if not notes:
             raise ValueError("The model returned no text.")
         text = "\n\n".join(notes)
-        return self._call(
+        final = self._call(
             SUMMARY + FROM_NOTES,
             [{"type": "input_text", "text": text}],
             len(text) + INSTRUCTION_TOKENS,
             tally,
         )
+        return with_missed_subjects(final, notes)
 
     def overview(self, text: str, tally: dict | None = None) -> str:
         return self._call(OVERVIEW, [{"type": "input_text", "text": text}], len(text) + INSTRUCTION_TOKENS, tally)

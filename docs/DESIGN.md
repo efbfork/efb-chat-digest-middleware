@@ -149,8 +149,9 @@ notes and final calls, because reasoning sits inside a limit and a reply's lengt
 (`medium`, section 11) and is paid as output (section 6). Measured replies, reasoning included: a single-call summary of
 49 to 238 real rows used 1,327 to 3,538 tokens (153 rows: 1,974 of it reasoning), a note up to 8,097 (3,431 reasoning),
 a final call reading all notes of a long day 6,064 to 12,497, and an overview about 113 per Topic. The prompt asks for
-one point per subject, no merging of unrelated subjects, the whole day in time order, and every point ending with at
-least two citations; each point stays short.
+one point per subject however far apart in the day it was discussed (ordered by the subject's first appearance), no
+merging of unrelated subjects, a small subject of one or two messages as its own one-sentence point, and every point
+ending with at least two citations (one for a one-message subject); each point stays short.
 
 If a reply stops at the model's own output limit, the API says `status: incomplete` and the text may end mid-sentence.
 The plugin logs it at ERROR (the only level that reaches the journal), uses the text it has and ends it with a line
@@ -176,10 +177,16 @@ in each answer's `usage` and are what the month's spend records.
   times and message keys. A final call reads all notes and writes the summary. Notes keep the times so a later correction wins over an earlier
   statement.
 - The final call is told to group the notes' items by subject before it writes: one point per subject, in order of the
-  subject's first appearance, with a small subject kept as a clause inside the nearest point. Without it the final call
+  subject's first appearance, with the small subjects (one or two messages) as short clauses of a closing "另外：" point,
+  each with its citation. Without it the final call
   copied the notes' time blocks, so one subject (earphones, albums) sat in four to seven points of a day. It is one
   paragraph in that call's prompt, with no extra call; a separate call that regroups the notes cost 2.5 times as much,
-  still split one subject and lost the descriptive link labels. A single-call day is not grouped.
+  still split one subject and lost the descriptive link labels. A single-call day is grouped by rule 1 of the summary
+  prompt itself, which also asks for one sentence per small subject (15 to 16 points on an 82-row day, against 10 to 11
+  before). The final call still skips 2 to 10 of 27 subjects whatever the wording, so after it the plugin adds each note
+  item none of whose messages the summary cites (its first words and two citations) to the closing "另外：" point,
+  making one if the model wrote none. This is code, not a call; it works per note item, so a subject mentioned inside
+  an item the summary cites is not detected.
 - Every summary call, single-call days included, is told to label each citation with a few words on what it cites.
   With the reference's `[引用1](m12)` wording it labelled every citation "引用N" in 2 of the 3 runs with the paragraph
   above on a real 436-row day (90 of 90 in one); with this wording, 0 of 138 in 2 runs. On an 81-row single-call
@@ -271,7 +278,8 @@ reasoning is output); the cost is the `usage` the plugin recorded.
   the row tokens of the 436-row Topic-day.
 - Grouping by subject in the merge adds no call, only instructions. A link card adds its title and description to the
   input: in the sample only the merged Topic-day had links with a readable page (2 cards). The grouped text was
-  shorter (12 points against 48) and dropped some small subjects.
+  shorter (12 points against 48) and dropped some small subjects; the closing-point step above puts back the items it
+  dropped.
 
 **No automatic stop.** The 50 USD is the target, not a limit the plugin enforces: it keeps
 summarizing when a month's spend passes it, and `monthly_budget_usd` is no longer a setting (a config file that still
@@ -435,12 +443,12 @@ Measured as non-blank lines that are not comments, docstrings included:
 | file | holds | lines |
 |---|---|---:|
 | `__init__.py` | config, thread, schedule, state, rendering, sending, overview, `/digest` command, switches | 335 |
-| `model.py` | parts, model calls, spend | 222 |
+| `model.py` | parts, model calls, spend, notes items the summary missed | 250 |
 | `rows.py` | reading rows, Topic resolution, aggregates, link cards, pictures: fetch, frame, dedup, resize; shared links | 365 |
 | `web.py` | web page | 110 |
 | `history.py` | history file and its reader | 29 |
-| **plugin code** (995 without docstrings) | | **1,061** |
-| tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge, a local web server for links) | | 898 |
+| **plugin code** (1,021 without docstrings) | | **1,089** |
+| tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge, a local web server for links) | | 924 |
 | README (install, enable, dry run, web page) | | 112 |
 
 Proposed, not built:
