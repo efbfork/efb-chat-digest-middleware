@@ -853,7 +853,39 @@ def test_an_idle_plugin_serves_its_history_and_a_taken_port_does_not_stop_it(tmp
         port = probe.getsockname()[1]
     etm_bot_manager(tmp_path, monkeypatch, [])
     monkeypatch.setitem(efb_chat_digest.DEFAULTS, "web_port", port)
+    servers = []
+    monkeypatch.setattr(efb_chat_digest, "serve", lambda *args: servers.append(serve(*args)) or servers[-1])
 
-    ChatDigestMiddleware()  # no api_key: idle, but the page is up
-    assert fetch(("127.0.0.1", port), "/")[0] == 200
-    ChatDigestMiddleware()  # the port is taken now: logged, not raised
+    try:
+        ChatDigestMiddleware()  # no api_key: idle, but the page is up
+        assert fetch(("127.0.0.1", port), "/")[0] == 200
+        ChatDigestMiddleware()  # the port is taken now: logged, not raised
+        assert len(servers) == 1
+    finally:
+        for server in servers:
+            server.shutdown()
+            server.server_close()
+
+
+@pytest.mark.parametrize("web_port", ["8765", 70000])
+def test_a_web_port_that_is_not_a_port_number_is_logged_and_does_not_stop_the_plugin(
+    tmp_path, monkeypatch, caplog, web_port
+):
+    etm_bot_manager(tmp_path, monkeypatch, [])
+    monkeypatch.setitem(efb_chat_digest.DEFAULTS, "web_port", web_port)
+
+    plugin = ChatDigestMiddleware()
+
+    assert f"web page not started on port {web_port}" in caplog.text
+    assert plugin.digest is not None
+
+
+def test_preview_returns_the_messages_of_one_topic_day_without_posting_them(etm, tmp_path, image):
+    busy_day()
+    bot, model = FakeBot(image), FakeModel()
+
+    messages = make_digest(tmp_path, bot, model).preview(CHAT, "5", DAY)
+
+    assert len(messages) == 1 and "周末去爬山" in messages[0]
+    assert '<a href="https://t.me/c/1234567890/5/100">[引用1]</a> [编造]' in messages[0]
+    assert len(model.requests) == 1 and bot.sent == []

@@ -373,7 +373,7 @@ class ChatDigestMiddleware(Middleware):
         if web_port:  # before the checks below, so past summaries stay viewable while the plugin is idle
             try:
                 serve(data_dir, web_port, {**DEFAULTS, **config})
-            except OSError as error:
+            except (OSError, TypeError, OverflowError) as error:  # a taken port; a text or out-of-range number
                 log.warning("Chat digest: web page not started on port %s: %s", web_port, error)
         config["api_key"] = config.get("api_key") or os.environ.get("CHAT_DIGEST_API_KEY")
         self.digest = Digest(config, data_dir)

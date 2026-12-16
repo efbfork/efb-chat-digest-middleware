@@ -63,8 +63,8 @@ URLs cost tokens and the model cannot use them. A shared link card (`pickle['att
 text; many link cards have no body at all, so without this they would be invisible. Media rows are handled in section 5.
 
 **Not read.** The plugin's own summaries are sent outside `msglog`, so they never come back as chat the next day.
-A Topic-day with 10 rows or fewer gets no summary, the same cut-off the reference bot uses for groups: a summary of two messages is
-noise.
+A Topic-day with 10 rows or fewer gets no summary, the same cut-off the reference bot uses for groups: a summary of two
+messages is noise.
 
 ## 3. When it runs
 
@@ -82,7 +82,7 @@ only yesterday, never older days. The daily run covers every chat that has somet
 | typed in | `on` | `off` |
 |---|---|---|
 | a Topic | this Topic | this Topic is left out, even if the group is on |
-| General, or a group without Topics | every Topic of the group, new ones too, General's own rows, the overview | the whole group, and its per-Topic choices are forgotten |
+| General, or a Topic-less group | all Topics (new too), General's rows, overview | whole group; Topic choices reset |
 
 A message counts as in a Topic when `message.is_topic_message` is true, the rule ETM uses to store a thread. The
 group overview is posted only for a group switched on in General: a single Topic switched on has no group to sum up.
@@ -127,13 +127,13 @@ cut. A cut reply with no text at all fails the call like any other empty reply. 
 with the same cap would cut at the same place and cost the same again.
 
 The plugin counts tokens locally, with two sets of rates. Cutting a day into parts uses the rates measured on
-gpt-6-luna: **0.7 token per character** of text (measured 0.46 to 0.69 on real chunks; the o200k tokenizer gave
-0.729), **12 tokens per row** for key, name and time, **216 per image** (measured 198 to 216, section 5), and 300 for
-the instructions. The budget check (section 6) uses an upper bound: **1 token per character** and **308 per image**,
-the most a 512×512 image can take. Why two: with the upper bound alone a Topic-day of about 44,000 tokens at the measured rates was estimated at
-67,000 and cut in two, with each half's note held to a short size; the upper bound is right for a spending
-limit and wrong for sizing a call. It does not call a token-counting endpoint first; the real counts come back in
-each answer's `usage` and are what the budget records.
+gpt-6-luna: **0.7 token per character** of text (measured 0.46 to 0.69 on real chunks; the o200k tokenizer gave 0.729),
+**12 tokens per row** for key, name and time, **216 per image** (measured 198 to 216, section 5), and 300 for the
+instructions. The budget check (section 6) uses an upper bound: **1 token per character** and **308 per image**, the
+most a 512×512 image can take. Why two: with the upper bound alone a Topic-day of about 44,000 tokens at the measured
+rates was estimated at 67,000 and cut in two, with each half's note held to a short size; the upper bound is right for a
+spending limit and wrong for sizing a call. It does not call a token-counting endpoint first; the real counts come back
+in each answer's `usage` and are what the budget records.
 
 - A Topic-day that fits in one call is summarized in one call.
 - Otherwise rows are cut, in time order, into parts of up to 49,000 tokens. Each part gets a note call (at most
@@ -144,9 +144,9 @@ The busiest Topic-day had 1,951 rows, 239,397 characters and 688 distinct images
 measured rates, so about 8 parts and a final call reading at most about 16,000 tokens of notes. One final call has
 room for about 24 notes, three times the worst day, so there is no second merge level.
 
-The group overview reads the finished Topic summaries of that chat (typically 1,000 to 2,500 tokens each, never more than the summary cap; 11 active
-Topics at 2,500 tokens: 27,500 tokens), which fits in one call. The cost bound in section 6 counts every summary at its
-cap as overview input.
+The group overview reads the finished Topic summaries of that chat (typically 1,000 to 2,500 tokens each, never more
+than the summary cap; 11 active Topics at 2,500 tokens: 27,500 tokens), which fits in one call. The cost bound in
+section 6 counts every summary at its cap as overview input.
 
 ## 5. Images
 
@@ -160,12 +160,12 @@ cheaply and only once.
   the same id get the text `[同 m17 的图片]` (same image as message m17). Dedup covers the whole Topic-day before
   it is cut into parts, so an image is never sent twice. Over 30 days, removing same-file repeats per Topic-day
   cut 29,170 of 175,340 static image sends (16.6%).
-- **Size:** the image is fetched through ETM (`bot_manager.get_file` with the bot that sent it), shrunk with
-  Pillow to fit 512×512, re-encoded as JPEG and sent inline as base64 with `detail: low`. At that size an image is
-  at most 16×16 = 256 patches of 32 px; with the 1.2 multiplier listed for GPT-5.6 Luna that is **308 tokens**
-  at most. On real chunks GPT-6 Luna took 198 to 216 tokens per image (multiplier 1.2, so 308 is the ceiling).
-  The Telegram file URL contains the bot token, so the plugin sends bytes, never the URL, and never logs it. It downloads with `urllib`, not `httpx`, because `httpx`
-  logs every request URL at INFO.
+- **Size:** the image is fetched through ETM (`bot_manager.get_file` with the bot that sent it), shrunk with Pillow to
+  fit 512×512, re-encoded as JPEG and sent inline as base64 with `detail: low`. At that size an image is at most 16×16 =
+  256 patches of 32 px; with the 1.2 multiplier listed for GPT-5.6 Luna that is **308 tokens** at most. On real chunks
+  GPT-6 Luna took 198 to 216 tokens per image (multiplier 1.2, so 308 is the ceiling). The Telegram file URL contains
+  the bot token, so the plugin sends bytes, never the URL, and never logs it. It downloads with `urllib`, not `httpx`,
+  because `httpx` logs every request URL at INFO.
 - **Failure:** if an image cannot be fetched or decoded, the row gets `[图片无法读取]` and the summary goes on.
 
 ## 6. Cost ceiling: 50 USD a month, hard stop
@@ -180,7 +180,7 @@ overviews at 1,500. At most 127 notes a day (twice the day's estimate at the mea
 | per day | tokens | USD |
 |---|---:|---:|
 | input: text 1.93 M + images 7,114 × 308 = 2.19 M + row overhead 16,718 × 12 = 0.20 M | 4.32 M | 0.432 |
-| input: instructions 493 × 300 = 0.148 M, notes read by the final calls 127 × 2,000 = 0.254 M, summaries read by the overviews 1.143 M | 1.545 M | 0.155 |
+| input: instructions 493 × 300 = 0.148 M, notes read 127 × 2,000 = 0.254 M, summaries read 1.143 M | 1.545 M | 0.155 |
 | output: summaries 1.143 M, notes 127 × 2,000 = 0.254 M, overviews 122 × 1,500 = 0.183 M | 1.580 M | 0.790 |
 | total | | 1.377 |
 
@@ -193,11 +193,12 @@ ceiling is far away: the real Topic of 233 rows cost about 0.005 USD a day with 
 **Enforcement.** The ceiling is there for what the estimate cannot see: a price change, another model in the
 config, a bug that loops. Before every call the plugin adds this month's recorded spend to the call's maximum cost
 (input at the upper-bound rates plus the full output allowance at the configured prices). If that would pass
-`monthly_budget_usd` (default 50), it makes no more model calls until the next Beijing month: the remaining Topics of the day get no
-summary and a warning is logged. After every call the real `usage` (input, cached input, output including
+`monthly_budget_usd` (default 50), it makes no more model calls until the next Beijing month: the remaining Topics of
+the day get no summary and a warning is logged. After every call the real `usage` (input, cached input, output including
 reasoning) is priced and added to the month's spend, which is saved to disk at once. Because every call is checked
 in advance, the overshoot is limited to one call's estimate error, well under one cent (a call of 49,000 tokens costs at
-most 0.0064 USD in input and output together; at the upper-bound estimate it is checked as at most about 0.0085 USD). Retries are counted like any call.
+most 0.0064 USD in input and output together; at the upper-bound estimate it is checked as at most about 0.0085
+USD). Retries are counted like any call.
 
 No downgrade path (text-only mode when the money runs low): with the worst month at 42.7 USD it would be code
 for a case that should not happen.
@@ -347,19 +348,18 @@ SDK is added. Text and images go in one `input` list, each image right after its
 Target: about **500 lines of plugin code** at most, cutting features rather than going over. The history page and
 the `/digest` command were added after that target was set.
 
-| part | lines (estimate) |
-|---|---:|
-| config, thread, schedule, state file | 80 |
-| reading rows, Topic resolution, aggregates, link cards | 120 |
-| images: fetch, dedup, resize | 60 |
-| parts, model calls, budget | 120 |
-| rendering, sending, group overview | 80 |
-| history file and its reader | 30 |
-| web page | 100 |
-| `/digest` command, switches, run after `on` | 90 |
-| **plugin code** (about 770 non-blank lines with docstrings) | **≈ 680** |
-| tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge) | ≈ 460 |
-| README (install, enable, dry run, web page) | ≈ 120 |
+Measured as non-blank lines that are not comments, docstrings included:
+
+| file | holds | lines |
+|---|---|---:|
+| `__init__.py` | config, thread, schedule, state, rendering, sending, overview, `/digest` command, switches | 341 |
+| `model.py` | parts, model calls, budget | 217 |
+| `rows.py` | reading rows, Topic resolution, aggregates, link cards, images: fetch, dedup, resize | 150 |
+| `web.py` | web page | 112 |
+| `history.py` | history file and its reader | 29 |
+| **plugin code** (806 without docstrings) | | **849** |
+| tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge) | | 709 |
+| README (install, enable, dry run, web page) | | 109 |
 
 Proposed, not built:
 
@@ -374,8 +374,8 @@ Proposed, not built:
 
 ## 13. Dependence on ETM
 
-No ETM change is required (the Telegram sender name above only appears once ETM stores it). The plugin reads
-ETM's models (`msglog`, `topicassoc`, `slavechatinfo`), the aggregate payload in `pickle`, and uses `bot_manager.get_file` and `bot_manager.send_message`. The cost of not owning these
-is that an ETM refactor can break the plugin; the tests build ETM's own tables, so a schema change fails them
-rather than production. The README names the oldest ETM commit tested. Python 3.10 or newer, matching the
-production environment.
+No ETM change is required (the Telegram sender name above only appears once ETM stores it). The plugin reads ETM's
+models (`msglog`, `topicassoc`, `slavechatinfo`), the aggregate payload in `pickle`, and uses `bot_manager.get_file` and
+`bot_manager.send_message`. The cost of not owning these is that an ETM refactor can break the plugin; the tests build
+ETM's own tables, so a schema change fails them rather than production. The README names the oldest ETM commit tested.
+Python 3.10 or newer, matching the production environment.
