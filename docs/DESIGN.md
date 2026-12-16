@@ -196,6 +196,9 @@ in each answer's `usage` and are what the month's spend records.
   summaries missed 5, 1, 2 and 7 subjects of their notes before the check and 0, 0, 1 and 0 after it (read against the
   notes, not counted by keyword); the check repeated a subject already written in 1 of the 4 runs. It costs 0.0018 to
   0.0029 USD, 12 to 27% on top of the day's other calls.
+  Asking the check in one more sentence not to list a subject the summary already writes about in other words or with other
+  messages did not lower the repeats on 7 saved pairs (2 samples each, 1 clear repeat in 14 replies either way), still did not
+  find one small subject and cost 15% more, so the wording stays.
 - Every summary call, single-call days included, is told to label each citation with a few words on what it cites.
   With the reference's `[引用1](m12)` wording it labelled every citation "引用N" in 2 of the 3 runs with the paragraph
   above on a real 436-row day (90 of 90 in one); with this wording, 0 of 138 in 2 runs. On an 81-row single-call
