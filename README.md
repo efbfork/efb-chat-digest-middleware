@@ -67,7 +67,7 @@ supported by this Codex model"). For those, set `reasoning_effort: null`; the re
 The plugin sends no output limit, so the model's reasoning does not use up room the summary needs; reasoning is still
 paid as output. A long day is cut into as few parts as fit 49,000 tokens, of about equal size, summarized from
 notes on each part. One more call then adds most of the subjects the summary left out to its last point (“另外：”),
-for a day of one call too. There it reads the day's messages again, pictures included, and costs 60 to 100% of the
+for a day of one call too. There it reads the day's messages again, pictures included, and costs 62 to 103% of the
 day's call: 0.005 to 0.007 USD on days of 42,000 to 49,000 tokens, 0.0006 to 0.0013 on days of 3,000 to 9,000. A reply
 that the model itself cuts off is logged as an error and posted with a line saying it was cut (a cut note is passed on to the final
 call without that line, and an empty note is left out).

@@ -214,8 +214,8 @@ in each answer's `usage` and are what the month's spend records.
   added 2 or 3 subjects each run (two in all 3 runs), each found in the rows. Repeats of a subject the summary already
   wrote: 1 clear one, and 1 pair of overlapping clauses within a check, in 6 runs; no citation key outside the day's
   rows and no “引用N” label. One reply came as 9 separate paragraphs instead of one run of clauses; the code joins the
-  paragraphs of a reply with “；”, so they read as one closing point. On three small days (15 to 18 rows) the check found one trivial subject, then nothing
-  twice.
+  paragraphs of a reply with “；”, so they read as one closing point. On three small days (15 to 18 rows) the check
+  found one trivial subject, then nothing twice.
 - Every summary call, single-call days included, is told to label each citation with a few words on what it cites.
   With the reference's `[引用1](m12)` wording it labelled every citation "引用N" in 2 of the 3 runs with the paragraph
   above on a real 436-row day (90 of 90 in one); with this wording, 0 of 138 in 2 runs. On an 81-row single-call
@@ -479,7 +479,7 @@ Measured as non-blank lines that are not comments, docstrings included:
 | `web.py` | web page | 110 |
 | `history.py` | history file and its reader | 29 |
 | **plugin code** (1,038 without docstrings) | | **1,109** |
-| tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge, a local web server for links) | | 963 |
+| tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge, a local web server for links) | | 967 |
 | README (install, enable, dry run, web page) | | 116 |
 
 Proposed, not built:
