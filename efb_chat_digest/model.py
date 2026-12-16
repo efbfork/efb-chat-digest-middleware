@@ -20,8 +20,10 @@ ROW_TOKENS = 12
 # budget check uses an upper bound (1 per character, 308 per image: a full 512x512 image).
 TEXT_RATE, IMAGE_TOKENS = 0.7, 216
 WORST_TEXT_RATE, WORST_IMAGE_TOKENS = 1, 308
-# 3,000 output tokens of Chinese stay under Telegram's 4,096 characters per message.
-SUMMARY_OUT, NOTE_OUT, OVERVIEW_OUT = 3000, 1500, 1000
+# Output caps are totals: reasoning tokens count inside them. A summary gets room by the size of its day.
+SUMMARY_BASE, SUMMARY_PER_ROW, SUMMARY_MAX = 4000, 10, 16000
+NOTE_OUT, OVERVIEW_OUT = 2000, 1500
+CUT_NOTE = "\n（以上内容因模型输出达到上限而被截断）"
 ATTEMPTS, RETRY_PAUSE = 3, 20
 
 SUMMARY = """你是一个专业的群聊概括助手。你的任务是用符合群聊风格的语气概括对话内容。
@@ -35,7 +37,7 @@ m1
 请遵循以下指南：
 1. 如果对话包含多个主题，请分条概括，每条一个序号；不要把不相关的主题合并成一条，要按时间顺序覆盖全天的讨论，包括后半段
 2. 如果对话中提到图片，请在概括中包含相关内容描述
-3. 引用原对话时只写消息编号，格式为：[引用1](m12)、[关键字1](m15)等
+3. 每一条概括的末尾都要附上它依据的消息引用，每条至少两个，不能省略；引用时只写消息编号，格式为：[引用1](m12)、[关键字1](m15)等
 4. 只写纯文本和上面的引用，不要用其他格式
 5. 每一条概括要简洁明了，捕捉对话的主要内容和情绪
 6. 概括的开头使用"本日群聊总结如下：\""""
@@ -62,6 +64,10 @@ def row_tokens(row: Row, worst: bool = False) -> int:
     """Characters at a token rate, plus the key, name and time, plus one image: measured, or an upper bound."""
     rate, image = (WORST_TEXT_RATE, WORST_IMAGE_TOKENS) if worst else (TEXT_RATE, IMAGE_TOKENS)
     return int(len(row.text) * rate) + ROW_TOKENS + (image if row.image else 0)
+
+
+def summary_cap(rows: list[Row]) -> int:
+    return min(SUMMARY_MAX, SUMMARY_BASE + SUMMARY_PER_ROW * len(rows))
 
 
 def split_parts(rows: list[Row]) -> list[list[Row]]:
@@ -95,7 +101,7 @@ class Model:
     def summarize(self, rows: list[Row], load_image: Callable[[Row], str | None]) -> str:
         parts = split_parts(rows)
         if len(parts) == 1:
-            return self._call(SUMMARY, self._content(rows, load_image), self._estimate(rows), SUMMARY_OUT)
+            return self._call(SUMMARY, self._content(rows, load_image), self._estimate(rows), summary_cap(rows))
         notes = []
         for number, part in enumerate(parts, 1):
             note = self._call(
@@ -107,7 +113,10 @@ class Model:
             notes.append(f"第 {number} 部分笔记：\n{note}")
         text = "\n\n".join(notes)
         return self._call(
-            SUMMARY + FROM_NOTES, [{"type": "input_text", "text": text}], len(text) + INSTRUCTION_TOKENS, SUMMARY_OUT
+            SUMMARY + FROM_NOTES,
+            [{"type": "input_text", "text": text}],
+            len(text) + INSTRUCTION_TOKENS,
+            summary_cap(rows),
         )
 
     def overview(self, text: str) -> str:
@@ -205,6 +214,11 @@ class Model:
             for part in item.get("content", [])
             if part.get("type") == "output_text"
         ).strip()
+        status = data.get("status", "completed")
+        if status != "completed":  # for example max_output_tokens: the reply was cut off
+            log.error("Model reply is %s (%s), cap %s tokens", status, data.get("incomplete_details"), max_out)
+            if answer:
+                answer += CUT_NOTE
         if not answer:
             raise ValueError("The model returned no text.")
         return answer

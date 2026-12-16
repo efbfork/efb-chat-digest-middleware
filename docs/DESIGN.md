@@ -109,16 +109,22 @@ switches; saving `state.json` takes a second lock so two threads never write it 
 
 ## 4. Reading a long day: calls of about 50k tokens
 
-Each model call gets at most **49,000 input tokens**, with up to 3,000 more for the answer. Why: the model accepts
-far more, but very long prompts are where models lose detail, and a fixed size keeps each call's cost and worst case
-predictable.
+Each model call gets at most **49,000 input tokens**. Why: the model accepts far more, but very long prompts are
+where models lose detail, and a fixed size keeps each call's cost and worst case predictable.
 
-The answer allowance is deliberately generous. A first version allowed 1,000 tokens (a split of the "about 50k" per
-call into 49k in and 1k out), and a busy Topic-day came back with too few points: the small caps and the prompt's
-brevity left no room for them. 3,000 tokens of Chinese is about 3,200 to 4,050 visible
-characters (measured with the o200k tokenizer on answers made of numbered points with 0 to 4 citations each), so a
-full answer still fits one Telegram message (section 8). The prompt asks for one point per subject, no merging of
-unrelated subjects, and the whole day in time order; each point stays short.
+The output cap (`max_output_tokens`) is a total that includes the model's reasoning tokens, and it follows what the
+call has to write: a Topic summary gets **4,000 + 10 per row of the day, at most 16,000**, a note **2,000**, the
+group overview **1,500**. A first version allowed 1,000 tokens in all, and a busy Topic-day came back with too few
+points; the next one allowed a flat 3,000, sized so that a summary fits one Telegram message, which long summaries
+no longer need to (section 8). Reasoning is on (`medium`, section 11) and spends part of the cap before the first
+word: on the real Topic of 233 rows (cap 6,330) a call took 1,100 to 2,500 output tokens, of which 250 to 1,200
+were reasoning. The prompt asks for one point per subject, no merging of unrelated subjects, the whole day in time
+order, and every point ending with at least two citations; each point stays short.
+
+If a reply stops at its cap, the API says `status: incomplete` and the text may end mid-sentence. The plugin logs it
+at ERROR (the only level that reaches the journal), uses the text it has and ends it with a line saying that it was
+cut. A cut reply with no text at all fails the call like any other empty reply. It is not retried: a second call
+with the same cap would cut at the same place and cost the same again.
 
 The plugin counts tokens locally, with two sets of rates. Cutting a day into parts uses the rates measured on
 gpt-6-luna: **0.7 token per character** of text (measured 0.46 to 0.69 on real chunks; the o200k tokenizer gave
@@ -131,15 +137,16 @@ each answer's `usage` and are what the budget records.
 
 - A Topic-day that fits in one call is summarized in one call.
 - Otherwise rows are cut, in time order, into parts of up to 49,000 tokens. Each part gets a note call (at most
-  1,500 output tokens) that lists every discussion, with times and message keys. A final call reads all notes and
+  2,000 output tokens) that lists every discussion, with times and message keys. A final call reads all notes and
   writes the summary. Notes keep the times so a later correction wins over an earlier statement.
 
 The busiest Topic-day had 1,951 rows, 239,397 characters and 688 distinct images: about 340,000 tokens at the
-measured rates, so about 8 parts and a final call reading at most about 12,000 tokens of notes. One final call has
-room for about 32 notes, four times the worst day, so there is no second merge level.
+measured rates, so about 8 parts and a final call reading at most about 16,000 tokens of notes. One final call has
+room for about 24 notes, three times the worst day, so there is no second merge level.
 
-The group overview reads the finished Topic summaries of that chat (at most 3,000 tokens each, at most 11 active
-Topics in one chat on the busiest day: 33,000 tokens), which fits in one call.
+The group overview reads the finished Topic summaries of that chat (typically 1,000 to 2,500 tokens each, never more than the summary cap; 11 active
+Topics at 2,500 tokens: 27,500 tokens), which fits in one call. The cost bound in section 6 counts every summary at its
+cap as overview input.
 
 ## 5. Images
 
@@ -165,20 +172,23 @@ cheaply and only once.
 
 **Worst case.** Assume every day of a 31-day month is the busiest day seen (16,718 rows, 1.93 M characters,
 7,114 distinct images over 244 Topic-days), at the upper-bound rates (1 token per character, 308 per image, 12 per
-row) and with every answer as long as its cap: 3,000 output tokens per Topic summary, 1,500 per note and 1,000 per
-group overview. At most 127 notes a day (twice the day's estimate at the measured rates, 3.09 M tokens, over the
-48,700 that fit in a part) and at most 122 overviews (one per two Topics):
+row) and with every answer as long as its cap, reasoning included. The summaries' caps add up to at most
+244 × 4,000 + 10 × 16,718 rows = 1.143 M tokens (the 16,000 maximum only lowers it); notes cap at 2,000 and
+overviews at 1,500. At most 127 notes a day (twice the day's estimate at the measured rates, 3.09 M tokens, over the
+48,700 that fit in a part) and at most 122 overviews (one per two Topics), so 493 calls:
 
 | per day | tokens | USD |
 |---|---:|---:|
-| input: text 1.93 M + images 2.19 M + row overhead 0.20 M | 4.32 M | 0.43 |
-| input: instructions 493 calls × 300 = 0.15 M, notes read by the final calls 127 × 1,500 = 0.19 M, summaries read by the overviews 244 × 3,000 = 0.73 M | 1.07 M | 0.11 |
-| output: summaries 244 × 3,000 = 0.73 M, notes 127 × 1,500 = 0.19 M, overviews 122 × 1,000 = 0.12 M | 1.04 M | 0.52 |
-| total | | 1.06 |
+| input: text 1.93 M + images 7,114 × 308 = 2.19 M + row overhead 16,718 × 12 = 0.20 M | 4.32 M | 0.432 |
+| input: instructions 493 × 300 = 0.148 M, notes read by the final calls 127 × 2,000 = 0.254 M, summaries read by the overviews 1.143 M | 1.545 M | 0.155 |
+| output: summaries 1.143 M, notes 127 × 2,000 = 0.254 M, overviews 122 × 1,500 = 0.183 M | 1.580 M | 0.790 |
+| total | | 1.377 |
 
-At GPT-6 Luna prices (0.10 USD per 1 M input, 0.01 cached, 0.50 output; reasoning set to `none`) that is about
-**33 USD a month**, 1.06 × 31, under the 50 USD limit. (The first version's caps, 1,000 / 400 / 600, gave 19 USD in this scenario and
-12.60 USD on the real 30 days.) In normal use the ceiling is never reached.
+At GPT-6 Luna prices (0.10 USD per 1 M input, 0.01 cached, 0.50 output; reasoning is output and sits inside every
+cap, so it is counted) that is about **42.7 USD a month**, 1.377 × 31, under the 50 USD limit. (Earlier caps gave
+33 USD with a flat 3,000 / 1,500 / 1,000, 19 USD with 1,000 / 400 / 600, and 12.60 USD on the real 30 days; a flat
+6,000 / 2,000 / 1,500 would give 48.6 and a flat 8,000 / 3,000 / 2,000 would give 61, over the limit.) In normal use the
+ceiling is far away: the real Topic of 233 rows cost about 0.005 USD a day with reasoning on.
 
 **Enforcement.** The ceiling is there for what the estimate cannot see: a price change, another model in the
 config, a bug that loops. Before every call the plugin adds this month's recorded spend to the call's maximum cost
@@ -189,7 +199,7 @@ reasoning) is priced and added to the month's spend, which is saved to disk at o
 in advance, the overshoot is limited to one call's estimate error, well under one cent (a call of 49,000 tokens costs at
 most 0.0064 USD in input and output together; at the upper-bound estimate it is checked as at most about 0.0085 USD). Retries are counted like any call.
 
-No downgrade path (text-only mode when the money runs low): with the worst month at 33 USD it would be code
+No downgrade path (text-only mode when the money runs low): with the worst month at 42.7 USD it would be code
 for a case that should not happen.
 
 ## 7. Links back to the original messages
@@ -221,8 +231,10 @@ summary takes several such messages.
 ```
 
 - The instructions are the reference bot's prompt (one numbered point per subject, describe images inside the
-  point, cite as `[引用1]` / `[关键字1]`, start with "本日群聊总结如下："), with two changes: cite keys instead of
-  URLs, and write plain text without other markup.
+  point, cite as `[引用1]` / `[关键字1]`, start with "本日群聊总结如下："), with three changes: cite keys instead of
+  URLs, write plain text without other markup, and end every point with at least two citations. The last one is there
+  because with reasoning on the model often left the citations out altogether (no link in 2 of 4 runs on one Topic-day
+  with the earlier wording; 3 of 3 runs kept 33 to 56 with this one).
 - The plugin HTML-escapes the answer, turns `[label](key)` into `<a href>`, wraps the body in
   `<blockquote expandable>` and sends with `parse_mode=HTML` through ETM's `bot_manager.send_message`. Why HTML
   rather than MarkdownV2: the only markup is links and one quote, and HTML escaping is three characters instead of
@@ -306,7 +318,7 @@ config, showing the original messages (private text on an unauthenticated page),
 api_key: sk-...                 # required; without it the plugin logs an error and stays idle
 base_url: https://api.openai.com/v1
 model: gpt-6-luna               # also shown in the header line
-reasoning_effort: none          # sent as reasoning.effort; null leaves the field out for gateways that reject it
+reasoning_effort: medium        # sent as reasoning.effort; null leaves the field out for gateways that reject it
 run_at: "00:30"                 # Beijing time
 monthly_budget_usd: 50
 price_per_million: {input: 0.10, cached_input: 0.01, output: 0.50}   # must match model

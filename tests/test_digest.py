@@ -29,7 +29,7 @@ from telegram.request import HTTPXRequest
 import efb_chat_digest
 from efb_chat_digest import ChatDigestMiddleware, Digest, _linked, render, utf16_len
 from efb_chat_digest.history import read_history
-from efb_chat_digest.model import NOTE_OUT, PART_TOKENS, SUMMARY_OUT, TEXT_RATE
+from efb_chat_digest.model import CUT_NOTE, PART_TOKENS, TEXT_RATE, Model, summary_cap
 from efb_chat_digest.rows import load_image, read_day
 from efb_chat_digest.web import serve
 
@@ -367,8 +367,8 @@ def test_long_topic_day_is_cut_into_parts_of_at_most_49k_tokens(etm, tmp_path, i
     assert len(notes) == 3
     sizes = [len(request_text(note)) * TEXT_RATE for note in notes]
     assert max(sizes) <= PART_TOKENS and sizes[0] > PART_TOKENS - 3200  # cut at the limit, not before
-    assert [note["max_output_tokens"] for note in notes] == [NOTE_OUT] * 3
-    assert "第 3 部分笔记" in request_text(final) and final["max_output_tokens"] == SUMMARY_OUT
+    assert [note["max_output_tokens"] for note in notes] == [2000] * 3
+    assert "第 3 部分笔记" in request_text(final) and final["max_output_tokens"] == 4600  # 4,000 + 10 per row, 60 rows
 
 
 def test_a_day_whose_characters_exceed_the_part_size_but_whose_tokens_fit_is_one_call(etm, tmp_path, image):
@@ -377,7 +377,7 @@ def test_a_day_whose_characters_exceed_the_part_size_but_whose_tokens_fit_is_one
     model = FakeModel()
     make_digest(tmp_path, FakeBot(image), model).run_day(DAY)
 
-    assert [request["max_output_tokens"] for request in model.requests] == [SUMMARY_OUT]
+    assert [request["max_output_tokens"] for request in model.requests] == [4600]
 
 
 def test_message_keys_written_as_plain_text_after_several_parts_still_become_links(etm, tmp_path, image):
@@ -402,14 +402,77 @@ def test_reasoning_is_sent_by_default_and_left_out_when_null(etm, tmp_path, imag
     make_digest(tmp_path, FakeBot(image), default).run_day(DAY)
     make_digest(tmp_path / "gateway", FakeBot(image), gateway, reasoning_effort=None).run_day(DAY)
 
-    assert {request["reasoning"]["effort"] for request in default.requests} == {"none"}
+    assert {request["reasoning"]["effort"] for request in default.requests} == {"medium"}
     assert gateway.requests and all("reasoning" not in request for request in gateway.requests)
+
+
+def test_output_caps_grow_with_the_day_and_stop_at_the_maximum(etm, tmp_path, image):
+    assert [summary_cap([None] * rows) for rows in (0, 233, 1200, 1951)] == [4000, 6330, 16000, 16000]
+    busy_day()
+    model = FakeModel()
+    make_digest(tmp_path, FakeBot(image), model).run_day(DAY)
+
+    assert model.requests[-1]["max_output_tokens"] == 1500  # the overview
+
+
+def reply(status="completed", text="总结", output_tokens=3000, reasoning_tokens=2500):
+    def handler(request):
+        return httpx.Response(
+            200,
+            json={
+                "status": status,
+                "incomplete_details": None if status == "completed" else {"reason": "max_output_tokens"},
+                "output": [{"type": "message", "content": [{"type": "output_text", "text": text}]}] if text else [],
+                "usage": {
+                    "input_tokens": 1000,
+                    "input_tokens_details": {"cached_tokens": 0},
+                    "output_tokens": output_tokens,
+                    "output_tokens_details": {"reasoning_tokens": reasoning_tokens},
+                },
+            },
+        )
+
+    return handler
+
+
+def make_model(handler, state=None):
+    config = {
+        "model": "m",
+        "monthly_budget_usd": 50,
+        "price_per_million": {"input": 0.10, "cached_input": 0.01, "output": 0.50},
+        "base_url": "https://example.invalid/v1",
+        "api_key": "k",
+    }
+    return Model(config, {} if state is None else state, lambda: None, transport=httpx.MockTransport(handler))
+
+
+def test_reasoning_tokens_are_paid_as_output_tokens():
+    state = {}
+    make_model(reply(), state).overview("t1 爬山群")  # 3,000 output tokens, 2,500 of them reasoning
+
+    assert sum(state["spend"].values()) == pytest.approx((1000 * 0.10 + 3000 * 0.50) / 1e6)
+
+
+def test_a_reply_cut_at_the_cap_is_logged_as_an_error_and_still_used_with_a_note(caplog):
+    caplog.set_level(logging.ERROR)
+    answer = make_model(reply(status="incomplete", text="1. 半句话")).overview("t1 爬山群")
+
+    assert answer == "1. 半句话" + CUT_NOTE
+    assert [record.levelno for record in caplog.records] == [logging.ERROR] and "incomplete" in caplog.text
+
+
+def test_a_reply_cut_before_any_text_is_an_error(caplog):
+    caplog.set_level(logging.ERROR)
+    with pytest.raises(ValueError, match="no text"):
+        make_model(reply(status="incomplete", text="")).overview("t1 爬山群")
+
+    assert "incomplete" in caplog.text
 
 
 def test_budget_stops_calls_before_they_could_pass_the_limit(etm, tmp_path, image):
     busy_day()
     bot, model = FakeBot(image), FakeModel(input_tokens=5000)  # each call costs 0.00055 USD
-    make_digest(tmp_path, bot, model, monthly_budget_usd=0.002).run_day(DAY)
+    make_digest(tmp_path, bot, model, monthly_budget_usd=0.0025).run_day(DAY)
 
     assert len(model.requests) == 1 and len(bot.sent) == 1
     month = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).strftime("%Y-%m")
@@ -443,7 +506,10 @@ def test_calls_without_usage_still_count_toward_the_limit(etm, tmp_path, image, 
     busy_day()
     requests = []
     make_digest(
-        tmp_path, FakeBot(image), lambda request: requests.append(request) or gateway(request), monthly_budget_usd=0.002
+        tmp_path,
+        FakeBot(image),
+        lambda request: requests.append(request) or gateway(request),
+        monthly_budget_usd=0.0025,
     ).run_day(DAY)
 
     assert len(requests) == 1  # each call's worst case is above half the limit

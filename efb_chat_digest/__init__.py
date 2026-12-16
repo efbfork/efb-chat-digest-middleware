@@ -37,7 +37,7 @@ DEFAULTS = {
     "api_key": None,
     "base_url": "https://api.openai.com/v1",
     "model": "gpt-6-luna",
-    "reasoning_effort": "none",
+    "reasoning_effort": "medium",
     "run_at": "00:30",
     "monthly_budget_usd": 50,
     "price_per_million": {"input": 0.10, "cached_input": 0.01, "output": 0.50},

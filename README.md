@@ -43,7 +43,7 @@ Create `<EFB data dir>/profiles/<profile>/chat.digest/config.yaml` (usually
 api_key: sk-...                 # or leave it out and set CHAT_DIGEST_API_KEY in EFB's environment
 base_url: https://api.openai.com/v1   # any OpenAI-compatible endpoint that serves /responses
 model: gpt-6-luna               # also shown in the header of every summary
-reasoning_effort: none          # sent as reasoning.effort; write `null` to leave it out (see below)
+reasoning_effort: medium        # sent as reasoning.effort; write `null` to leave it out (see below)
 run_at: "00:30"                 # Beijing time
 monthly_budget_usd: 50
 price_per_million: {input: 0.10, cached_input: 0.01, output: 0.50}   # must match the model
@@ -57,6 +57,10 @@ configured here: a `chats` list from an older version is ignored, and nothing ru
 
 Some OpenAI-compatible gateways reject the `reasoning` field (HTTP 400, for example "reasoning effort is not
 supported by this Codex model"). For those, set `reasoning_effort: null`; the request then has no `reasoning` field.
+
+Reasoning tokens count inside the output cap: a Topic summary may use 4,000 tokens plus 10 per row of the day (at most
+16,000), a note 2,000, the overview 1,500. A reply that stops at its cap is logged as an error and posted with a line
+saying it was cut.
 
 Some gateways also ignore `max_output_tokens`, so a call can produce more output than the cap. The monthly limit does
 not rely on the cap: every call is priced from the `usage` in the response, and a response without `usage` is counted
