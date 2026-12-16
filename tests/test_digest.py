@@ -429,6 +429,17 @@ def test_long_topic_day_is_cut_into_parts_of_at_most_49k_tokens(etm, tmp_path, i
     assert "第 3 部分笔记" in request_text(final)
 
 
+def test_only_the_call_that_merges_notes_is_told_to_group_them_by_subject(etm, tmp_path, image):
+    for minute in range(60):
+        add(GAMES, minute, "长" * 3000, thread="7")
+    model = FakeModel()
+    make_digest(tmp_path, FakeBot(image), model).run_day(DAY)
+
+    *notes, final = [request["instructions"] for request in model.requests]
+    assert "归到一起" in final and "很小的主题" in final
+    assert not any("归到一起" in instructions for instructions in notes)
+
+
 def test_a_day_just_over_one_part_is_cut_in_halves_not_into_a_full_part_and_a_short_one():
     row = Row(key="m1", link=None, text="长" * 3000)  # 2,112 tokens: 23 rows fit one part, 24 do not
     assert [len(part) for part in split_parts([row] * 24)] == [12, 12]

@@ -145,6 +145,11 @@ in each answer's `usage` and are what the month's spend records.
   single row and a note on almost nothing. Each part gets a note call that lists every discussion, with
   times and message keys. A final call reads all notes and writes the summary. Notes keep the times so a later correction wins over an earlier
   statement.
+- The final call is told to group the notes' items by subject before it writes: one point per subject, in order of the
+  subject's first appearance, with a small subject kept as a clause inside the nearest point. Without it the final call
+  copied the notes' time blocks, so one subject (earphones, albums) sat in four to seven points of a day. It is one
+  paragraph in that call's prompt, with no extra call; a separate call that regroups the notes cost 2.5 times as much,
+  still split one subject and lost the descriptive link labels. A single-call day is not grouped.
 
 In the 30 days before this was written the most parts of one Topic-day was 10 (2,404 rows, 1,812 images), the densest
 part held 500 rows of short messages (742 when cut at the limit), and a busy day of all chats had 43 to 54 notes. Of the
@@ -376,12 +381,12 @@ Measured as non-blank lines that are not comments, docstrings included:
 | file | holds | lines |
 |---|---|---:|
 | `__init__.py` | config, thread, schedule, state, rendering, sending, overview, `/digest` command, switches | 333 |
-| `model.py` | parts, model calls, spend | 220 |
+| `model.py` | parts, model calls, spend | 221 |
 | `rows.py` | reading rows, Topic resolution, aggregates, link cards, pictures: fetch, frame, dedup, resize | 216 |
 | `web.py` | web page | 110 |
 | `history.py` | history file and its reader | 29 |
-| **plugin code** (850 without docstrings) | | **908** |
-| tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge) | | 765 |
+| **plugin code** (851 without docstrings) | | **909** |
+| tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge) | | 773 |
 | README (install, enable, dry run, web page) | | 97 |
 
 Proposed, not built:
