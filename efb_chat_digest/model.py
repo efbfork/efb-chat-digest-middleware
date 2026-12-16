@@ -16,10 +16,9 @@ log = logging.getLogger(__name__)
 PART_TOKENS = 49_000
 INSTRUCTION_TOKENS = 300
 ROW_TOKENS = 12
-# Parts are cut with rates measured on gpt-6-luna (0.46-0.69 tokens per character, 216 per image at most); the
-# cost of a call that left no usage is counted at an upper bound (1 per character, 308 per image: a full 512x512 image).
-TEXT_RATE, IMAGE_TOKENS = 0.7, 216
-WORST_TEXT_RATE, WORST_IMAGE_TOKENS = 1, 308
+# Parts are cut with the text rate measured on gpt-6-luna (0.46-0.69 tokens per character); the cost of a call that
+# left no usage is counted at an upper bound of 1 per character. A picture counts its exact size (rows.image_tokens).
+TEXT_RATE, WORST_TEXT_RATE = 0.7, 1
 # No output limit is sent. A call that left no usage is charged for this much output: more than twice the longest
 # reply measured (12,497 tokens, reasoning included).
 NO_USAGE_OUTPUT_TOKENS = 32_000
@@ -36,7 +35,7 @@ m1
 
 请遵循以下指南：
 1. 如果对话包含多个主题，请分条概括，每条一个序号；不要把不相关的主题合并成一条，要按时间顺序覆盖全天的讨论，包括后半段
-2. 如果对话中提到图片，请在概括中包含相关内容描述
+2. 图片紧跟在发它的消息后面（动图给的是中间一帧）；不论文字有没有提到，都要把图片的内容（画面和图中文字）当作对话的一部分来理解和概括
 3. 每一条概括的末尾都要附上它依据的消息引用，每条至少两个，不能省略；引用时只写消息编号，格式为：[引用1](m12)、[关键字1](m15)等
 4. 只写纯文本和上面的引用，不要用其他格式
 5. 每一条概括要简洁明了，捕捉对话的主要内容和情绪
@@ -57,9 +56,8 @@ OVERVIEW = """你是一个专业的群聊概括助手。下面是同一个群里
 
 
 def row_tokens(row: Row, worst: bool = False) -> int:
-    """Characters at a token rate, plus the key, name and time, plus one image: measured, or an upper bound."""
-    rate, image = (WORST_TEXT_RATE, WORST_IMAGE_TOKENS) if worst else (TEXT_RATE, IMAGE_TOKENS)
-    return int(len(row.text) * rate) + ROW_TOKENS + (image if row.image else 0)
+    """Characters at a token rate (measured, or an upper bound), plus the key, name and time, plus its picture."""
+    return int(len(row.text) * (WORST_TEXT_RATE if worst else TEXT_RATE)) + ROW_TOKENS + row.image_tokens
 
 
 def split_parts(rows: list[Row]) -> list[list[Row]]:
@@ -164,7 +162,7 @@ class Model:
                     text.append("[图片无法读取]")
                     continue
                 content.append({"type": "input_text", "text": "\n".join(text)})
-                content.append({"type": "input_image", "image_url": url, "detail": "low"})
+                content.append({"type": "input_image", "image_url": url, "detail": "high"})
                 text = []
         if text:
             content.append({"type": "input_text", "text": "\n".join(text)})

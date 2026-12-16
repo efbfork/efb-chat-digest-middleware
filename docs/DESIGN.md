@@ -132,9 +132,9 @@ retried: a second call would cut at the same place and cost the same again.
 
 The plugin counts tokens locally, with two sets of rates. Cutting a day into parts uses the rates measured on
 gpt-6-luna: **0.7 token per character** of text (measured 0.46 to 0.69 on real chunks; the o200k tokenizer gave 0.729),
-**12 tokens per row** for key, name and time, **216 per image** (measured 198 to 216, section 5), and 300 for the
-instructions. A call that left no usage (section 6) is counted at an upper bound: **1 token per character** and **308 per image**, the
-most a 512×512 image can take. Why two: with the upper bound alone a Topic-day of about 44,000 tokens at the measured
+**12 tokens per row** for key, name and time, each picture's exact size (section 5), and 300 for the instructions. A
+call that left no usage (section 6) is counted at an upper bound: **1 token per character**, pictures at the same exact
+size. Why two rates for text: with the upper bound alone a Topic-day of about 44,000 tokens at the measured
 rates was estimated at 67,000 and cut in two, with each half's note held to a short size; the upper bound is right for a
 worst-case cost and wrong for sizing a call. It does not call a token-counting endpoint first; the real counts come back
 in each answer's `usage` and are what the month's spend records.
@@ -158,23 +158,48 @@ Topics at 2,500 tokens: 27,500 tokens), which fits in one call.
 
 ## 5. Images
 
-These chats are full of stickers and memes, and every image costs tokens, so images are read but
-cheaply and only once.
+These chats are full of stickers, memes and screenshots, many sent again and again. Every picture is read once per
+Topic-day, at a size where screenshot text and meme captions can be read, whether or not the text mentions it.
 
-- **Which:** Photo, static Sticker, and Document rows with an `image/*` MIME type. Animated and video stickers
-  (`.tgs`, `.webm`) and Animations (GIF/MP4) become a text placeholder such as `[动图]`: the model does not accept
-  animated images, and taking a frame with ffmpeg is a feature cut to stay small.
-- **Dedup:** within one Topic-day, the first row with a given `file_unique_id` sends the image; later rows with
-  the same id get the text `[同 m17 的图片]` (same image as message m17). Dedup covers the whole Topic-day before
-  it is cut into parts, so an image is never sent twice. Over 30 days, removing same-file repeats per Topic-day
-  cut 29,170 of 175,340 static image sends (16.6%).
-- **Size:** the image is fetched through ETM (`bot_manager.get_file` with the bot that sent it), shrunk with Pillow to
-  fit 512×512, re-encoded as JPEG and sent inline as base64 with `detail: low`. At that size an image is at most 16×16 =
-  256 patches of 32 px; with the 1.2 multiplier listed for GPT-5.6 Luna that is **308 tokens** at most. On real chunks
-  GPT-6 Luna took 198 to 216 tokens per image (multiplier 1.2, so 308 is the ceiling). The Telegram file URL contains
-  the bot token, so the plugin sends bytes, never the URL, and never logs it. It downloads with `urllib`, not `httpx`,
+- **Which:** Photo, Sticker and Document rows with an `image/*` MIME type, Animations (Telegram turns GIFs into MP4)
+  and video stickers. An animation or GIF is sent as one still: its middle frame. Why the middle: in 10 sampled
+  animations it showed the content at least as well as the first frame and clearly better in 6 (first frames are often
+  black or blank, and captions such as "周五周五敲锣打鼓" appear mid-clip). MP4 and WebM frames come from `ffprobe` and
+  `ffmpeg`, GIF frames from Pillow. The prompt asks the model to take what a picture shows (scene and the text in it)
+  as part of the conversation whether or not anyone writes about it.
+- **Left out, with a placeholder** (counts from all bridged groups, 2026-11-16 to 12-15):
+  - animated stickers (`.tgs`, `[动图]`): 0 rows; rendering Lottie is not worth a dependency.
+  - HEIC and SVG documents (`[图片无法读取]`): 3 rows; Pillow cannot open them.
+  - `[CQ:image,…]` codes inside text (`[图片]`): 169 of 212,200 text rows, almost all inside a quote of an earlier
+    message; the code holds a QQ URL, not a file that ETM keeps.
+  - videos (`[视频]`): not pictures; one frame does not say what a video is about.
+- **Dedup:** within one Topic-day and across all kinds, a picture seen before becomes the text `[同 m17 的图片]`
+  (same picture as message m17). A row whose `file_unique_id` was seen earlier that day is caught without a fetch.
+  Every other picture is fetched before the day is cut into parts and is a repeat when its bytes (SHA-256) match an
+  earlier one, or its look does: a 64-bit difference hash of the picture as sent (9×8 grey) at most 1 bit from an
+  earlier one's. Why both: Telegram gives every Animation and image Document a new `file_unique_id` even when the same
+  file is sent again (55,216 Animations in 30 days, 55,216 ids), so the id finds none of those repeats. On two
+  picture-heavy Topic-days (497 picture rows) the bytes found 109 of 206 animations to be repeats (67 of one Topic's
+  105 were one clip), and the look at 1 bit 21 more animations and 6 more photos (the same meme re-encoded). Checked
+  by eye there, a 2-bit limit merged one pair of different memes (two colour variants of one template) and pairs 5 to
+  10 bits apart were always different pictures; at 1 bit no different pictures were merged. On the same two days the
+  plugin sends 331 of 497 picture rows: 31 are repeats by id and 135 by bytes or look (of 201 animations, 75 sent).
+  Over 30 days, removing same-file repeats alone cut 29,170 of 175,340 static image sends (16.6%).
+- **Size:** the picture is fetched through ETM (`bot_manager.get_file` with the bot that sent it), shrunk with Pillow
+  to fit 768×768, re-encoded as JPEG and sent inline as base64 with `detail: high`. Why: on 30 real pictures (10
+  screenshots, 10 memes, 5 photos, 5 GIF frames) the earlier 512 px with `detail: low` read the body text of 4 of 10
+  screenshots and 8 of 10 meme captions; 768 px high read 9 and 10, at a median of 390 tokens a picture instead of 193.
+  1,024 and 2,048 px were no better on memes and cost about 1.5 and 3.7 times as much. `detail` is always sent: left
+  out, it means `original` on GPT-6 Luna, up to about 36,000 tokens for one picture. A picture's tokens are computed
+  from its size as sent, by OpenAI's rule for this model (32×32 patches times 1.2, rounded up; it matched every
+  measured picture): at most 692, for 768×768. Parts are cut with that exact count. The Telegram file URL contains the
+  bot token, so the plugin sends bytes, never the URL, and never logs it. It downloads with `urllib`, not `httpx`,
   because `httpx` logs every request URL at INFO.
-- **Failure:** if an image cannot be fetched or decoded, the row gets `[图片无法读取]` and the summary goes on.
+- **Read twice:** the first pass keeps only each picture's hashes and size; the picture is fetched and encoded again
+  when its part's call is built. Why: the busiest Topic-day of 30 days had 1,812 images, and holding all of them encoded
+  would hold the whole day in memory at once; the second read is from the local Bot API server's disk. On a Topic-day of
+  486 rows with 201 pictures sent (about 11 MB encoded) the first pass took 15 s and the second 12 s.
+- **Failure:** if a picture cannot be fetched or decoded, the row gets `[图片无法读取]` and the summary goes on.
 
 ## 6. Cost target: 50 USD a month, no automatic stop
 
@@ -183,7 +208,9 @@ gone: every answer was counted at its limit, reasoning included. With no limit, 
 estimate rests on the measured replies in section 4 instead (to be redone). Input is unchanged: a day is cut into
 parts of at most 49,000 tokens, so a Topic-day of 2k or 2k + 1 parts has at most 3k notes, and a busy day has at most 189.
 At GPT-6 Luna prices (0.10 USD per 1 M input, 0.01 cached, 0.50 output; reasoning is output) the real Topic of 233
-rows cost about 0.005 USD a day with reasoning on.
+rows cost about 0.005 USD a day with reasoning on. The note count and that cost were measured with pictures at
+512 px and `detail: low` (216 tokens each); pictures are now sent larger and animations are read too (section 5), so
+both are to be redone.
 
 **No automatic stop.** The 50 USD is the target, not a limit the plugin enforces: it keeps
 summarizing when a month's spend passes it, and `monthly_budget_usd` is no longer a setting (a config file that still
@@ -223,10 +250,11 @@ summary takes several such messages.
 ```
 
 - The instructions are the reference bot's prompt (one numbered point per subject, describe images inside the
-  point, cite as `[引用1]` / `[关键字1]`, start with "本日群聊总结如下："), with three changes: cite keys instead of
-  URLs, write plain text without other markup, and end every point with at least two citations. The last one is there
-  because with reasoning on the model often left the citations out altogether (no link in 2 of 4 runs on one Topic-day
-  with the earlier wording; 3 of 3 runs kept 33 to 56 with this one).
+  point, cite as `[引用1]` / `[关键字1]`, start with "本日群聊总结如下："), with four changes: cite keys instead of
+  URLs, write plain text without other markup, end every point with at least two citations, and read every picture
+  whether or not the text mentions it (section 5; the reference asks for pictures only when the chat mentions them).
+  The citations rule is there because with reasoning on the model often left the citations out altogether (no link in
+  2 of 4 runs on one Topic-day with the earlier wording; 3 of 3 runs kept 33 to 56 with this one).
 - The plugin HTML-escapes the answer, turns `[label](key)` into `<a href>`, wraps the body in
   `<blockquote expandable>` and sends with `parse_mode=HTML` through ETM's `bot_manager.send_message`. Why HTML
   rather than MarkdownV2: the only markup is links and one quote, and HTML escaping is three characters instead of
@@ -345,19 +373,17 @@ Measured as non-blank lines that are not comments, docstrings included:
 
 | file | holds | lines |
 |---|---|---:|
-| `__init__.py` | config, thread, schedule, state, rendering, sending, overview, `/digest` command, switches | 331 |
-| `model.py` | parts, model calls, spend | 241 |
-| `rows.py` | reading rows, Topic resolution, aggregates, link cards, images: fetch, dedup, resize | 150 |
+| `__init__.py` | config, thread, schedule, state, rendering, sending, overview, `/digest` command, switches | 333 |
+| `model.py` | parts, model calls, spend | 220 |
+| `rows.py` | reading rows, Topic resolution, aggregates, link cards, pictures: fetch, frame, dedup, resize | 214 |
 | `web.py` | web page | 110 |
 | `history.py` | history file and its reader | 29 |
-| **plugin code** (813 without docstrings) | | **861** |
-| tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge) | | 732 |
+| **plugin code** (849 without docstrings) | | **906** |
+| tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge) | | 764 |
 | README (install, enable, dry run, web page) | | 97 |
 
 Proposed, not built:
 
-- a frame from GIFs and animated stickers instead of a placeholder;
-- skipping near-identical images (same meme re-encoded), beyond identical files;
 - more bot commands (summarize a chosen date, re-run), a command menu, backfilling older days;
 - reply and forward context in the input;
 - memory across days;

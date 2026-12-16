@@ -12,6 +12,7 @@ import logging
 import pickle
 import re
 import socket
+import subprocess
 import threading
 from types import SimpleNamespace
 
@@ -21,7 +22,7 @@ from efb_telegram_master.bot_manager import TelegramBotManager
 from efb_telegram_master.db import MsgLog, SlaveChatInfo, TopicAssoc, database
 from ehforwarderbot.message import LinkAttribute
 from peewee import SqliteDatabase
-from PIL import Image
+from PIL import Image, ImageDraw
 from telegram import Update
 from telegram.ext import Application, MessageHandler, TypeHandler, filters
 from telegram.request import HTTPXRequest
@@ -49,11 +50,12 @@ class Crash(BaseException):
 
 
 class FakeBot:
-    def __init__(self, image_path, crash_at=None, fail_at=None):
+    def __init__(self, image_path, crash_at=None, fail_at=None, files=None):
         self.image_path, self.crash_at, self.fail_at, self.sent = image_path, crash_at, fail_at, []
+        self.files = files or {}  # file id -> path; any other id gets image_path
 
     def get_file(self, file_id, sender_bot_id=None):
-        return SimpleNamespace(file_path=str(self.image_path))
+        return SimpleNamespace(file_path=str(self.files.get(file_id, self.image_path)))
 
     def send_message(self, chat_id, text, parse_mode=None, message_thread_id=None):
         if self.crash_at == len(self.sent):
@@ -116,7 +118,9 @@ def image(tmp_path):
 message_ids = itertools.count(100)
 
 
-def add(origin, minute, text="", thread=None, media_type="Text", photo=None, misc=None, chat=CHAT, outgoing=False):
+def add(
+    origin, minute, text="", thread=None, media_type="Text", photo=None, misc=None, chat=CHAT, outgoing=False, mime=None
+):
     MsgLog.create(
         master_msg_id=f"{chat}.{next(message_ids)}",
         slave_message_id="s",
@@ -124,7 +128,7 @@ def add(origin, minute, text="", thread=None, media_type="Text", photo=None, mis
         slave_origin_uid=origin,
         slave_member_uid=f"{origin.split()[0]} {'__self__' if outgoing else 42} {origin.split()[1]}",
         media_type=media_type,
-        mime="image/jpeg" if photo else None,
+        mime=mime or ("image/jpeg" if photo else None),
         file_id=photo and f"id-{photo}",
         file_unique_id=photo,
         msg_type="Image" if photo else "Text",
@@ -213,7 +217,7 @@ def test_rows_are_read_per_topic_with_removed_children_and_repeated_photos_handl
     first, photo, repeat, card = hiking.rows[:4]
     assert first.text == "Bob: 00:01\n周六🏔️去爬山\n\nDan: 00:03\n我带水"
     assert first.link == "https://t.me/c/1234567890/5/100"
-    assert photo.image == ("id-same-photo", None)
+    assert photo.image == ("id-same-photo", None, "image/jpeg")
     assert photo.text == "Bob: 00:02\n"  # named from the aggregate's author, which no slavechatinfo row backs
     assert repeat.image is None and repeat.text.endswith("[同 m2 的图片]")
     assert card.text == "Bob: 00:04\n看这个\n[路线图] https://example.com/r"
@@ -229,7 +233,7 @@ def test_a_message_sent_from_telegram_is_in_the_same_topic_day(etm):
         "42: 00:01\n周六去爬山吗",
         "Telegram 用户: 00:02\n我去，几点集合？",
     ]
-    assert topic.rows[2].image == ("id-mine", None)
+    assert topic.rows[2].image == ("id-mine", None, "image/jpeg")
 
 
 def test_image_rows_of_unseen_members_use_their_number_and_qq_image_codes_become_a_placeholder(etm):
@@ -257,9 +261,9 @@ def test_day_posts_each_topic_and_an_overview_with_only_known_links(etm, tmp_pat
     hiking_request = model.requests[0]
     assert "手机号" not in request_text(hiking_request)
     images = [part for part in hiking_request["input"][0]["content"] if part["type"] == "input_image"]
-    assert len(images) == 1 and images[0]["detail"] == "low"
+    assert len(images) == 1 and images[0]["detail"] == "high"
     sent_image = base64.b64decode(images[0]["image_url"].split(",", 1)[1])
-    assert max(Image.open(io.BytesIO(sent_image)).size) <= 512
+    assert max(Image.open(io.BytesIO(sent_image)).size) <= 768
 
     hiking_post = bot.sent[0][2]
     assert hiking_post.startswith("下面由 gpt-6-luna 概括群聊信息\n<blockquote expandable>本日群聊总结如下：")
@@ -319,6 +323,57 @@ def test_a_failed_later_message_marks_the_topic_failed_and_keeps_its_first_messa
     assert digest.state["sent"][f"{CHAT}/5"]["ok"] is False and digest.state["sent"][f"{CHAT}/5"]["id"] == 901
 
 
+def meme(path, box, quality=None):
+    """A picture with a dark box on a light background, saved as PNG or, with ``quality``, as JPEG."""
+    picture = Image.new("RGB", (900, 600), (230, 230, 210))
+    ImageDraw.Draw(picture).rectangle(box, fill=(20, 40, 60))
+    picture.save(path, "JPEG", quality=quality) if quality else picture.save(path, "PNG")
+    return path
+
+
+def sent_images(request):
+    return [
+        Image.open(io.BytesIO(base64.b64decode(part["image_url"].split(",", 1)[1])))
+        for part in request["input"][0]["content"]
+        if part["type"] == "input_image" and part["detail"] == "high"
+    ]
+
+
+def test_an_animation_is_sent_as_its_middle_frame(etm, tmp_path, image):
+    clip = tmp_path / "clip.mp4"  # one second each of red, green, blue: Telegram's form of a GIF
+    colors = " ".join(f"-f lavfi -i color={color}:size=64x64:duration=1" for color in ("red", "lime", "blue"))
+    concat = ["-filter_complex", "concat=n=3", "-pix_fmt", "yuv420p", "-v", "error", str(clip)]
+    subprocess.run(["ffmpeg", *colors.split(), *concat], check=True)
+    add(HIKING, 1, media_type="Animation", photo="clip", mime="video/mp4")
+    model = FakeModel()
+
+    make_digest(tmp_path, FakeBot(image, files={"id-clip": clip}), model).preview(CHAT, "5", DAY)
+
+    assert "[动图]" not in request_text(model.requests[0])
+    [frame] = sent_images(model.requests[0])
+    red, green, blue = frame.convert("RGB").getpixel((32, 32))
+    assert green > 200 and red < 50 and blue < 50
+
+
+def test_a_meme_sent_again_as_another_file_is_sent_once_and_distinct_pictures_each_once(etm, tmp_path, image):
+    files = {
+        "id-meme": meme(tmp_path / "meme.png", (100, 100, 400, 300)),
+        "id-recoded": meme(tmp_path / "recoded.jpg", (100, 100, 400, 300), quality=60),  # same look, other bytes
+        "id-copy": tmp_path / "meme.png",  # the same bytes under a new file id, like a re-sent animation
+        "id-other": meme(tmp_path / "other.png", (500, 300, 800, 500)),
+    }
+    for minute, photo in enumerate(("meme", "recoded", "copy", "other"), 1):
+        add(HIKING, minute, media_type="Photo", photo=photo)
+    model = FakeModel()
+
+    make_digest(tmp_path, FakeBot(image, files=files), model).preview(CHAT, "5", DAY)
+
+    assert [image.size for image in sent_images(model.requests[0])] == [(768, 512), (768, 512)]
+    text = request_text(model.requests[0])
+    assert "m2\n42: 00:02\n\n[同 m1 的图片]" in text and "m3\n42: 00:03\n\n[同 m1 的图片]" in text
+    assert "m4\n42: 00:04\n" in text and "[同" not in text.split("m4")[1]
+
+
 def test_image_download_logs_no_bot_token(tmp_path, image, caplog):
     class Photo(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -335,9 +390,9 @@ def test_image_download_logs_no_bot_token(tmp_path, image, caplog):
     bot = SimpleNamespace(get_file=lambda file_id, sender_bot_id=None: SimpleNamespace(file_path=url))
     caplog.set_level(logging.INFO)
     try:
-        assert load_image(bot, "id", None).startswith("data:image/jpeg;base64,")
+        assert load_image(bot, "id", None, "image/png").startswith("data:image/jpeg;base64,")
         server.shutdown()
-        assert load_image(bot, "id", None) is None  # a failed download logs its type only
+        assert load_image(bot, "id", None, "image/png") is None  # a failed download logs its type only
     finally:
         server.server_close()
 

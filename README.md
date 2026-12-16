@@ -8,8 +8,9 @@ Topic's summary. Everything is off until an ETM admin types `/digest on` (see [S
 - Reads the messages that [EFB Telegram Master](https://github.com/Ovler-Young/efb-telegram-master) (ETM) has
   already logged, through ETM's own database connection. Only messages from QQ/WeChat *group* chats are read;
   private chats and chats of unknown type are left out.
-- Images are shrunk to 512×512 and sent once per Topic-day, however often they are reposted. Animated stickers and
-  GIFs become a `[动图]` placeholder.
+- Pictures (photos, stickers, image files, and GIFs and animations as their middle frame) are shrunk to 768×768 and
+  sent with `detail: high`, once per Topic-day: a repeat (same file, same bytes, or the same meme sent again as a new
+  file) becomes a note that points to the first. Animated `.tgs` stickers become a `[动图]` placeholder.
 - Calls an OpenAI-compatible Responses API (`POST <base_url>/responses`) with `httpx`; no OpenAI SDK.
 - Adds up what each call cost (from the `usage` the API returns) per month; it does not stop at any amount.
 - Remembers what it posted in `state.json`, so a restart never posts the same summary twice.
@@ -20,6 +21,7 @@ The reasons behind each rule are in [docs/DESIGN.md](docs/DESIGN.md).
 ## Requirements
 
 - Python 3.10 or newer, ehforwarderbot 2.1.1 or newer.
+- `ffmpeg` and `ffprobe` on the `PATH`, for the frame of an animation (ETM needs them too).
 - ETM from the Ovler-Young fork, commit `2c88c8a` or newer (branch `dev`). The plugin reads ETM's message log
   models and its live-aggregate format, and posts through ETM's `bot_manager`, so it does not work with the ETM
   release on PyPI.

@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import base64
 import datetime
+import hashlib
 import io
 import logging
 import pickle
 import re
+import subprocess
+import tempfile
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,10 +24,10 @@ log = logging.getLogger(__name__)
 
 BEIJING = datetime.timezone(datetime.timedelta(hours=8))
 MASTER = "blueset.telegram"
-ANIMATED_TYPES = {"Animation", "AnimatedSticker", "VideoSticker"}
-ANIMATED_MIMES = {"image/gif", "application/x-tgsticker", "video/webm"}
+PICTURE_TYPES = {"Photo", "Sticker", "Animation", "VideoSticker"}
 PLACEHOLDERS = {"Video": "[视频]", "Video_note": "[视频]", "Voice": "[语音]", "Audio": "[音频]", "Document": "[文件]"}
-IMAGE_SIZE = (512, 512)
+IMAGE_SIZE = (768, 768)
+SAME_LOOK_BITS = 1  # pictures whose difference hashes differ in at most this many bits are the same picture
 CQ_IMAGE = re.compile(r"\[CQ:image,[^\]]*\]")
 
 
@@ -33,7 +36,8 @@ class Row:
     key: str
     link: str | None
     text: str
-    image: tuple[str, str | None] | None = None  # file id and the bot that can fetch it
+    image: tuple[str, str | None, str] | None = None  # file id, the bot that can fetch it, MIME type
+    image_tokens: int = 0  # set by read_pictures
 
 
 @dataclass
@@ -100,7 +104,7 @@ def read_day(chat: str, day: datetime.date) -> list[Topic]:
             elif media is None:
                 if row.file_unique_id:
                     seen[thread, row.file_unique_id] = key
-                image = (row.file_id, row.file_bot_id) if row.file_id else None
+                image = (row.file_id, row.file_bot_id, row.mime or "") if row.file_id else None
                 media = "" if image else "[图片无法读取]"
             text = "\n".join(part for part in (text, media) if part)
             if text.strip() or image:
@@ -144,34 +148,106 @@ def _member_name(uid: str | None, names: dict[str, str]) -> str:
 
 
 def _media(row: MsgLog) -> str | None:
-    """None for an image the model can see, else the placeholder text for this row's media (may be empty)."""
+    """None for a picture the model can see (of an animation, one frame), else the placeholder text for this row's
+    media (may be empty)."""
     kind, mime = row.media_type or "", row.mime or ""
-    if kind in ANIMATED_TYPES or mime in ANIMATED_MIMES:
+    if kind == "AnimatedSticker" or mime == "application/x-tgsticker":
         return "[动图]"
-    if kind in ("Photo", "Sticker") or (kind == "Document" and mime.startswith("image/")):
+    if kind in PICTURE_TYPES or (kind == "Document" and mime.startswith("image/")):
         return None
     return PLACEHOLDERS.get(kind, "")
 
 
-def load_image(bot_manager, file_id: str, owner: str | None) -> str | None:
-    """The image shrunk to fit 512x512 as a JPEG data URL, or None. The file URL holds a bot token: never log it."""
+def read_pictures(rows: list[Row], bot_manager) -> None:
+    """Fetch each picture of a Topic-day before it is cut into parts. A picture with the bytes or the look (difference
+    hash) of an earlier one becomes the text "[同 mX 的图片]", one that cannot be read "[图片无法读取]"; the others
+    keep their image and get its size in tokens."""
+    files: dict[str, str] = {}  # sha256 of the bytes -> key of the row whose picture is sent
+    looks: list[tuple[int, str]] = []
+    for row in rows:
+        if not row.image:
+            continue
+        note, data = "[图片无法读取]", _fetch(bot_manager, *row.image[:2])
+        if data is not None:
+            digest = hashlib.sha256(data).hexdigest()
+            image = None if digest in files else _still(data, row.image[2])
+            if image is not None:
+                look = _dhash(image)
+                same = [key for seen, key in looks if (look ^ seen).bit_count() <= SAME_LOOK_BITS]
+                files[digest] = same[0] if same else row.key
+                if files[digest] == row.key:
+                    looks.append((look, row.key))
+                    row.image_tokens = image_tokens(image)
+                    continue
+            if digest in files:
+                note = f"[同 {files[digest]} 的图片]"
+        row.image = None
+        row.text += "\n" + note
+
+
+def image_tokens(image: Image.Image) -> int:
+    """What the model counts for a picture at detail high: 1.2 per 32x32 patch, rounded up."""
+    patches = -(-image.width // 32) * -(-image.height // 32)
+    return (patches * 6 + 4) // 5
+
+
+def load_image(bot_manager, file_id: str, owner: str | None, mime: str) -> str | None:
+    """The picture as the model sees it, as a JPEG data URL, or None."""
+    data = _fetch(bot_manager, file_id, owner)
+    image = None if data is None else _still(data, mime)
+    if image is None:
+        return None
+    out = io.BytesIO()
+    image.save(out, "JPEG", quality=85)
+    return "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode()
+
+
+def _fetch(bot_manager, file_id: str, owner: str | None) -> bytes | None:
+    """The file as Telegram serves it, or None. The file URL holds a bot token: never log it."""
     try:
         path = bot_manager.get_file(file_id, sender_bot_id=owner).file_path
         if urlsplit(path).scheme:
             # urllib, not httpx: httpx logs every request URL at INFO, and this one holds the bot token.
             with urllib.request.urlopen(path, timeout=60) as response:
-                data = response.read()
-        else:
-            data = Path(path).read_bytes()
+                return response.read()
+        return Path(path).read_bytes()
+    except Exception as error:  # noqa: BLE001 - any failure leaves a placeholder; the message may hold the URL
+        log.warning("Image could not be read (%s)", type(error).__name__)
+        return None
+
+
+def _still(data: bytes, mime: str) -> Image.Image | None:
+    """One RGB picture shrunk to fit 768x768: the middle frame of a video (Telegram sends GIFs as MP4) or of a GIF,
+    transparency on white; None if it cannot be decoded."""
+    try:
+        if mime.startswith("video/"):
+            data = _middle_frame(data)
         with Image.open(io.BytesIO(data)) as image:
+            if mime == "image/gif":
+                image.seek(image.n_frames // 2)
             image.thumbnail(IMAGE_SIZE)
             if image.mode in ("RGBA", "LA", "P"):
                 rgba = image.convert("RGBA")
                 image = Image.new("RGB", rgba.size, "white")
                 image.paste(rgba, mask=rgba.getchannel("A"))
-            out = io.BytesIO()
-            image.convert("RGB").save(out, "JPEG", quality=85)
-    except Exception as error:  # noqa: BLE001 - any failure leaves a placeholder; the message may hold the URL
-        log.warning("Image could not be read (%s)", type(error).__name__)
+            return image.convert("RGB")
+    except Exception as error:  # noqa: BLE001 - an undecodable picture leaves a placeholder
+        log.warning("Image could not be decoded (%s)", type(error).__name__)
         return None
-    return "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode()
+
+
+def _middle_frame(video: bytes) -> bytes:
+    """The frame in the middle of a video, as PNG, by ffprobe and ffmpeg."""
+    with tempfile.NamedTemporaryFile() as file:
+        file.write(video)
+        file.flush()
+        probe = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", file.name]
+        duration = float(subprocess.run(probe, capture_output=True, check=True, timeout=60).stdout)
+        grab = ["ffmpeg", "-v", "error", "-ss", str(duration / 2), "-i", file.name, "-frames:v", "1", "-c:v", "png"]
+        return subprocess.run([*grab, "-f", "image2pipe", "-"], capture_output=True, check=True, timeout=60).stdout
+
+
+def _dhash(image: Image.Image) -> int:
+    """64-bit difference hash: is each pixel of a 9x8 grey copy brighter than its right neighbour."""
+    pixels = image.convert("L").resize((9, 8), Image.Resampling.LANCZOS).tobytes()
+    return sum(1 << bit for bit in range(64) if pixels[bit + bit // 8] > pixels[bit + bit // 8 + 1])
