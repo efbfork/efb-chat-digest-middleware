@@ -473,13 +473,13 @@ Measured as non-blank lines that are not comments, docstrings included:
 
 | file | holds | lines |
 |---|---|---:|
-| `__init__.py` | config, thread, schedule, state, rendering, sending, overview, `/digest` command, switches | 335 |
+| `__init__.py` | config, thread, schedule, state, rendering, sending, overview, `/digest` command, switches | 328 |
 | `model.py` | parts, model calls, check call, spend | 270 |
 | `rows.py` | reading rows, Topic resolution, aggregates, link cards, pictures: fetch, frame, dedup, resize; shared links | 365 |
 | `web.py` | web page | 110 |
 | `history.py` | history file and its reader | 29 |
-| **plugin code** (1,038 without docstrings) | | **1,109** |
-| tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge, a local web server for links) | | 967 |
+| **plugin code** (1,032 without docstrings) | | **1,102** |
+| tests (ETM's real models on SQLite, model and Telegram faked at the HTTP/bot edge, a local web server for links) | | 965 |
 | README (install, enable, dry run, web page) | | 116 |
 
 Proposed, not built:

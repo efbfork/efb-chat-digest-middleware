@@ -342,14 +342,6 @@ class Digest:
         assert row.image is not None
         return load_image(self.bot_manager, *row.image)
 
-    def preview(self, chat: str, thread: str | None, day: datetime.date) -> list[str]:
-        """Summarize one Topic-day and return the messages without posting them (spend is still recorded)."""
-        topic = next(topic for topic in read_day(chat, day) if topic.thread == thread)
-        read_pictures(topic.rows, self.bot_manager)
-        read_links(topic.rows)
-        answer = self.model.summarize(topic.rows, self.load_image)
-        return render(self.config["model"], answer, {row.key: row.link for row in topic.rows})
-
 
 class ChatDigestMiddleware(Middleware):
     """Passes every message through unchanged; only adds the /digest command and starts the daily thread."""
