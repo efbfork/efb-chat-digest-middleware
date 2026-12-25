@@ -351,7 +351,8 @@ def sent_images(request):
 
 
 @pytest.mark.parametrize(("kind", "suffix"), [("Animation", "mp4"), ("VideoSticker", "webm")])
-def test_an_animation_is_sent_as_its_middle_frame(etm, tmp_path, image, kind, suffix):
+def test_an_animation_is_sent_as_its_middle_frame(etm, tmp_path, image, monkeypatch, kind, suffix):
+    monkeypatch.setattr(efb_chat_digest, "MIN_ROWS", 0)
     # One second each of red, green, blue, as Telegram stores a GIF (MP4) or a video sticker (WebM). ETM records the
     # MIME type of its GIF copy for both, while the file id still names the video.
     clip = tmp_path / f"clip.{suffix}"
@@ -361,7 +362,7 @@ def test_an_animation_is_sent_as_its_middle_frame(etm, tmp_path, image, kind, su
     add(HIKING, 1, media_type=kind, photo="clip", mime="image/gif")
     model = FakeModel()
 
-    make_digest(tmp_path, FakeBot(image, files={"id-clip": clip}), model).preview(CHAT, "5", DAY)
+    make_digest(tmp_path, FakeBot(image, files={"id-clip": clip}), model).run_day(DAY)
 
     assert "[动图]" not in request_text(model.requests[0])
     [frame] = sent_images(model.requests[0])
@@ -369,20 +370,24 @@ def test_an_animation_is_sent_as_its_middle_frame(etm, tmp_path, image, kind, su
     assert green > 200 and red < 50 and blue < 50
 
 
-def test_a_phone_photo_with_a_second_image_is_sent_as_the_photo(etm, tmp_path, image):
+def test_a_phone_photo_with_a_second_image_is_sent_as_the_photo(etm, tmp_path, image, monkeypatch):
+    monkeypatch.setattr(efb_chat_digest, "MIN_ROWS", 0)
     # Phone cameras store a gain or depth map as a second image in the JPEG (MPO); only the photo is sent.
     photo = tmp_path / "photo.jpg"
     Image.new("RGB", (400, 300), "red").save(photo, "MPO", save_all=True, append_images=[Image.new("RGB", (100, 75))])
     add(HIKING, 1, media_type="Document", photo="photo")
     model = FakeModel()
 
-    make_digest(tmp_path, FakeBot(image, files={"id-photo": photo}), model).preview(CHAT, "5", DAY)
+    make_digest(tmp_path, FakeBot(image, files={"id-photo": photo}), model).run_day(DAY)
 
     [sent] = sent_images(model.requests[0])
     assert sent.size == (400, 300) and sent.convert("RGB").getpixel((200, 150))[0] > 200
 
 
-def test_a_meme_sent_again_as_another_file_is_sent_once_and_distinct_pictures_each_once(etm, tmp_path, image):
+def test_a_meme_sent_again_as_another_file_is_sent_once_and_distinct_pictures_each_once(
+    etm, tmp_path, image, monkeypatch
+):
+    monkeypatch.setattr(efb_chat_digest, "MIN_ROWS", 0)
     files = {
         "id-meme": meme(tmp_path / "meme.png", (100, 100, 400, 300)),
         "id-recoded": meme(tmp_path / "recoded.jpg", (100, 100, 400, 300), quality=60),  # same look, other bytes
@@ -393,7 +398,7 @@ def test_a_meme_sent_again_as_another_file_is_sent_once_and_distinct_pictures_ea
         add(HIKING, minute, media_type="Photo", photo=photo)
     model = FakeModel()
 
-    make_digest(tmp_path, FakeBot(image, files=files), model).preview(CHAT, "5", DAY)
+    make_digest(tmp_path, FakeBot(image, files=files), model).run_day(DAY)
 
     assert [image.size for image in sent_images(model.requests[0])] == [(768, 512), (768, 512)]
     text = request_text(model.requests[0])
@@ -1216,14 +1221,3 @@ def test_a_web_port_that_is_not_a_port_number_is_logged_and_does_not_stop_the_pl
 
     assert f"web page not started on port {web_port}" in caplog.text
     assert plugin.digest is not None
-
-
-def test_preview_returns_the_messages_of_one_topic_day_without_posting_them(etm, tmp_path, image):
-    busy_day()
-    bot, model = FakeBot(image), FakeModel()
-
-    messages = make_digest(tmp_path, bot, model).preview(CHAT, "5", DAY)
-
-    assert len(messages) == 1 and "周末去爬山" in messages[0]
-    assert '<a href="https://t.me/c/1234567890/5/100">[引用1]</a> [编造]' in messages[0]
-    assert len(model.requests) == 2 and bot.sent == []
