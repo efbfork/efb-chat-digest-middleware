@@ -2,7 +2,7 @@
 
 It runs inside the EFB process next to EFB Telegram Master (ETM), reads the messages ETM logged, asks a model
 through the Responses API, and posts through ETM's bots. An admin switches it on or off per Topic or per group with
-``/digest on|off``. See docs/DESIGN.md for the reasons behind each rule.
+``/digest on|off``.
 """
 
 from __future__ import annotations

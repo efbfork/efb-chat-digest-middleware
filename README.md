@@ -2,8 +2,9 @@
 
 EFB middleware that posts a daily summary of bridged group chat. For each Telegram Topic that is switched on and had
 more than 10 messages on the previous day (Beijing time), it posts a summary in that Topic, with links back to
-the original messages. For a group switched on as a whole it also posts, in General, an overview that links to each
-Topic's summary. Everything is off until an ETM admin types `/digest on` (see [Switch on and off](#switch-on-and-off)).
+the original messages (only supergroups have such links; elsewhere the citations are plain text). For a group switched
+on as a whole it also posts, in General, an overview that links to each Topic's summary. Everything is off until
+an ETM admin types `/digest on` (see [Switch on and off](#switch-on-and-off)).
 
 - Reads the messages that [EFB Telegram Master](https://github.com/Ovler-Young/efb-telegram-master) (ETM) has
   already logged, through ETM's own database connection. Only messages from QQ/WeChat *group* chats are read;
@@ -14,15 +15,14 @@ Topic's summary. Everything is off until an ETM admin types `/digest on` (see [S
   the bridge failed to download, and the URL of a QQ or bilibili picture host, are left out of the text.
 - A link sent on its own gets its page's title and description, fetched once per Topic-day from public addresses
   only (no loopback or private network, also after a redirect), with short timeouts, the first 256 KB, no cookies.
+  Links that look like they carry a login or key, and some sites (such as bilibili, Weibo and Zhihu), are not opened.
 - Calls an OpenAI-compatible Responses API (`POST <base_url>/responses`) with `httpx`; no OpenAI SDK.
 - Adds up what each call cost (from the `usage` the API returns) per month; it does not stop at any amount.
 - Cost on four switched-on chats (about 36,000 rows a month): about 2 USD a month, at most about 4, measured before
   the check on single-call days (below), which adds up to the day's own cost: expect 3 to 4 USD, at most about 7
-  (an estimate from the runs in the design notes, section 6, not a month's record).
+  (an estimate from measured runs, not a month's record).
 - Remembers what it posted in `state.json`, so a restart never posts the same summary twice.
 - Keeps every summary it produced in `history.jsonl` and shows them on a local web page.
-
-The reasons behind each rule are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Requirements
 
@@ -91,7 +91,8 @@ Nothing is summarized yet: switch Topics or groups on with the command below.
 An ETM admin (a user in ETM's `admins`) types in a Telegram group the bot is in:
 
 - `/digest on` in a **Topic**: that Topic is summarized every day. In **General** (or in a group without Topics): every
-  Topic of the group, including new ones, plus General's own messages and the overview in General.
+  Topic of the group, including new ones, plus General's own messages and, on a day with at least two summaries, the
+  overview in General.
 - `/digest off` does the reverse: in a Topic it leaves out that Topic, even if the whole group is on; in General it
   switches the whole group off and forgets the choices made in its Topics.
 
@@ -137,8 +138,10 @@ summaries that contain the text.
 `<profile>/chat.digest/state.json` holds the switches, the day being worked on, the message id of each summary posted
 that day, and the spending per month. `history.jsonl` next to it gets one line per summary the plugin produced (day,
 chat, Topic, the messages as sent, the first one's Telegram message id, dry run or not, the model calls' tokens and
-cost); it is only appended to. A long summary is posted as several messages in a row. To post yesterday's summaries
-again, stop EFB, delete the `day` key from `state.json`, and start EFB. Older days cannot be re-run.
+cost); it is only appended to. A long summary is posted as several messages in a row. A Topic whose summary
+failed (the model gave no answer, or Telegram refused the message) is logged and not tried again for that day; the
+overview, if there is one, ends with the number of such Topics. To post yesterday's summaries again, stop EFB, delete
+the `day` key from `state.json`, and start EFB. Older days cannot be re-run.
 
 ## Tests
 
