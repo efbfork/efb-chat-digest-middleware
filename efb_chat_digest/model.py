@@ -270,7 +270,8 @@ class Model:
                 raise error
             log.warning("Model call failed (%s), retrying", error)
             time.sleep(RETRY_PAUSE * attempt)
-        if response.is_error:
+        # The loop ends only by break: its last attempt raises.
+        if response.is_error:  # pyrefly: ignore[unbound-name]
             raise httpx.HTTPStatusError(
                 f"HTTP {response.status_code}: {response.text[:300]}", request=response.request, response=response
             )

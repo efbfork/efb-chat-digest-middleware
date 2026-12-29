@@ -23,10 +23,12 @@ import urllib.request
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
+from typing import cast
 from urllib.parse import parse_qsl, quote, urljoin, urlsplit
 
 from efb_telegram_master.db import MsgLog, SlaveChatInfo, TopicAssoc, database
 from efb_telegram_master.db_runtime import connection_scope
+from peewee import Database
 from PIL import Image, UnidentifiedImageError
 
 log = logging.getLogger(__name__)
@@ -91,7 +93,7 @@ def message_link(master_msg_id: str, thread: str | None) -> str | None:
 def read_day(chat: str, day: datetime.date) -> list[Topic]:
     """Rows of Telegram chat ``chat`` on Beijing day ``day`` from group sources (both directions), keyed per Topic."""
     start, end = day_window(day)
-    with connection_scope(database):
+    with connection_scope(cast(Database, database)):  # the proxy stands for the Database ETM bound to it
         groups = {
             f"{c.slave_channel_id} {c.slave_chat_uid}": c.slave_chat_alias or c.slave_chat_name
             for c in SlaveChatInfo.select().where(
@@ -104,10 +106,11 @@ def read_day(chat: str, day: datetime.date) -> list[Topic]:
         rows = list(
             MsgLog.select()
             .where(
-                MsgLog.time >= start,
-                MsgLog.time < end,
+                # peewee's stubs declare these operators as ClassVar callables, which do not bind as methods.
+                MsgLog.time >= start,  # pyrefly: ignore[unsupported-operation]
+                MsgLog.time < end,  # pyrefly: ignore[unsupported-operation]
                 MsgLog.master_msg_id.startswith(f"{chat}."),
-                MsgLog.slave_origin_uid.in_(list(groups)),
+                MsgLog.slave_origin_uid.in_(list(groups)),  # pyrefly: ignore[bad-argument-count, bad-argument-type]
             )
             .order_by(MsgLog.time)
         )
@@ -160,6 +163,7 @@ def _body(row: MsgLog, names: dict[str, str]) -> str:
     card = misc.get("attributes")  # one MessageAttribute; only a link card has a URL
     if getattr(card, "url", None):
         body += f"\n[{getattr(card, 'title', '') or ''}] {card.url}"
+    assert row.time is not None  # read_day selects by time, so a row without one is never read
     time = row.time.replace(tzinfo=datetime.timezone.utc).astimezone(BEIJING).strftime("%H:%M")
     # A row sent from Telegram into the chat has "You" as its member; ETM stores the sender's name in the pickle.
     name = (
@@ -350,7 +354,7 @@ def _fetch_page(url: str) -> str | None:
         if parts.scheme not in ("http", "https") or not parts.hostname or time.monotonic() > deadline:
             return None
         port = parts.port or (443 if parts.scheme == "https" else 80)
-        addresses = [info[4][0] for info in socket.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)]
+        addresses = [cast(str, info[4][0]) for info in socket.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)]
         if not all(_is_public(address) for address in addresses):
             return None
         sock = socket.create_connection((addresses[0], port), timeout=wait())

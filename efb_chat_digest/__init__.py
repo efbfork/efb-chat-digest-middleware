@@ -16,6 +16,7 @@ import os
 import re
 import threading
 from pathlib import Path
+from typing import TYPE_CHECKING, cast
 
 import httpx
 from ehforwarderbot import Message, coordinator, utils
@@ -28,6 +29,9 @@ from .history import add_history
 from .model import Model
 from .rows import BEIJING, Row, Topic, load_image, message_link, read_day, read_links, read_pictures
 from .web import serve
+
+if TYPE_CHECKING:  # ETM is the master channel at run time, not a dependency of this package
+    from efb_telegram_master import TelegramChannel
 
 __version__ = "0.1.0"
 
@@ -117,7 +121,7 @@ class Digest:
     """One day's run: read, summarize, post, and remember what was posted and spent in ``state.json``."""
 
     def __init__(self, config: dict, data_dir: Path, bot_manager=None, transport: httpx.BaseTransport | None = None):
-        self.config = {**DEFAULTS, **config}
+        self.config: dict = {**DEFAULTS, **config}  # the YAML file's values, over the defaults
         self.data_dir = Path(data_dir)
         self.state_path = self.data_dir / "state.json"
         self.state: dict = json.loads(self.state_path.read_text()) if self.state_path.exists() else {}
@@ -132,7 +136,7 @@ class Digest:
 
     @property
     def bot_manager(self):
-        return self._bot_manager or coordinator.master.bot_manager
+        return self._bot_manager or cast("TelegramChannel", coordinator.master).bot_manager
 
     def save(self) -> None:
         with self.lock:

@@ -9,6 +9,7 @@ import logging
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import cast
 from urllib.parse import parse_qs, quote, urlsplit
 
 from .history import read_history
@@ -25,10 +26,15 @@ STYLE = (
 e = html.escape
 
 
+class Server(ThreadingHTTPServer):
+    data_dir: Path
+    config: dict
+
+
 def serve(data_dir: Path, port: int, config: dict) -> ThreadingHTTPServer:
     """Start the page in a daemon thread; ``port`` 0 picks a free one. Raises OSError if the port is taken."""
 
-    server = ThreadingHTTPServer(("127.0.0.1", port), Page)  # the host is deliberately not configurable
+    server = Server(("127.0.0.1", port), Page)  # the host is deliberately not configurable
     server.data_dir, server.config = Path(data_dir), config
     threading.Thread(target=server.serve_forever, name="chat digest web", daemon=True).start()
     return server
@@ -39,7 +45,8 @@ class Page(BaseHTTPRequestHandler):
         host = self.headers.get("Host", "")
         if (host.rsplit(":", 1)[0] if ":" in host else host) not in HOSTS:
             return self.send_error(403)  # a web page open in the browser could point its own name at 127.0.0.1
-        self.data_dir, self.config = self.server.data_dir, self.server.config
+        server = cast(Server, self.server)  # serve() is the only one that uses this handler
+        self.data_dir, self.config = server.data_dir, server.config
         url = urlsplit(self.path)
         query = parse_qs(url.query).get("q", [""])[0].strip()
         records = [r for r in read_history(self.data_dir) if query.lower() in ((r["name"] or "") + r["html"]).lower()]
@@ -63,7 +70,7 @@ class Page(BaseHTTPRequestHandler):
 
     do_POST = do_PUT = do_PATCH = do_DELETE = _not_allowed
 
-    def log_message(self, *args) -> None:
+    def log_message(self, format: str, *args: object) -> None:
         pass
 
     def status(self) -> str:
