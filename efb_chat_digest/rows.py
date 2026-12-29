@@ -414,20 +414,20 @@ def _shut(sock: socket.socket) -> None:
 class _Head(HTMLParser):
     """A page's <title> and its <meta> name/property -> content (the first of each)."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         self.title, self.meta, self._in_title = "", {}, False
 
-    def handle_starttag(self, tag, attrs):
+    def handle_starttag(self, tag, attrs) -> None:
         attributes = dict(attrs)
         self._in_title = tag == "title"
         if tag == "meta" and attributes.get("content"):
             name = attributes.get("property") or attributes.get("name") or ""
             self.meta.setdefault(name.lower(), attributes["content"])
 
-    def handle_endtag(self, tag):
+    def handle_endtag(self, tag) -> None:
         self._in_title = False
 
-    def handle_data(self, data):
+    def handle_data(self, data) -> None:
         if self._in_title:
             self.title += data

@@ -120,7 +120,9 @@ def _cut(line: str, limit: int) -> list[str]:
 class Digest:
     """One day's run: read, summarize, post, and remember what was posted and spent in ``state.json``."""
 
-    def __init__(self, config: dict, data_dir: Path, bot_manager=None, transport: httpx.BaseTransport | None = None):
+    def __init__(
+        self, config: dict, data_dir: Path, bot_manager=None, transport: httpx.BaseTransport | None = None
+    ) -> None:
         self.config: dict = {**DEFAULTS, **config}  # the YAML file's values, over the defaults
         self.data_dir = Path(data_dir)
         self.state_path = self.data_dir / "state.json"
@@ -354,7 +356,7 @@ class ChatDigestMiddleware(Middleware):
     middleware_name = "Chat Digest"
     __version__ = __version__
 
-    def __init__(self, instance_id: InstanceID | None = None):
+    def __init__(self, instance_id: InstanceID | None = None) -> None:
         super().__init__(instance_id)
         path = utils.get_config_path(self.middleware_id)
         config = (YAML(typ="safe").load(path) if path.exists() else None) or {}

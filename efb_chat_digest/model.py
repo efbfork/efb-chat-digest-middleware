@@ -112,7 +112,7 @@ def count(
 class Model:
     def __init__(
         self, config: dict, state: dict, save: Callable[[], None], transport: httpx.BaseTransport | None = None
-    ):
+    ) -> None:
         self.name = config["model"]
         self.prices = config["price_per_million"]
         self.reasoning_effort = config.get("reasoning_effort")
