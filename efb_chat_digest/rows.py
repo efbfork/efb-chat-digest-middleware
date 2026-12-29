@@ -23,13 +23,16 @@ import urllib.request
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 from urllib.parse import parse_qsl, quote, urljoin, urlsplit
 
 from efb_telegram_master.db import MsgLog, SlaveChatInfo, TopicAssoc, database
 from efb_telegram_master.db_runtime import connection_scope
 from peewee import Database
 from PIL import Image, UnidentifiedImageError
+
+if TYPE_CHECKING:
+    from efb_telegram_master.bot_manager import TelegramBotManager
 
 log = logging.getLogger(__name__)
 
@@ -191,7 +194,7 @@ def _media(row: MsgLog) -> str | None:
     return PLACEHOLDERS.get(kind, "")
 
 
-def read_pictures(rows: list[Row], bot_manager) -> None:
+def read_pictures(rows: list[Row], bot_manager: TelegramBotManager) -> None:
     """Fetch each picture of a Topic-day before it is cut into parts. A picture with the bytes or the look (difference
     hash) of an earlier one becomes the text "[同 mX 的图片]", one that cannot be read "[图片无法读取]"; the others
     keep their image and get its size in tokens."""
@@ -224,7 +227,7 @@ def image_tokens(image: Image.Image) -> int:
     return (patches * 6 + 4) // 5
 
 
-def load_image(bot_manager, file_id: str, owner: str | None) -> str | None:
+def load_image(bot_manager: TelegramBotManager, file_id: str, owner: str | None) -> str | None:
     """The picture as the model sees it, as a JPEG data URL, or None."""
     data = _fetch(bot_manager, file_id, owner)
     image = None if data is None else _still(data)
@@ -235,10 +238,11 @@ def load_image(bot_manager, file_id: str, owner: str | None) -> str | None:
     return "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode()
 
 
-def _fetch(bot_manager, file_id: str, owner: str | None) -> bytes | None:
+def _fetch(bot_manager: TelegramBotManager, file_id: str, owner: str | None) -> bytes | None:
     """The file as Telegram serves it, or None. The file URL holds a bot token: never log it."""
     try:
         path = bot_manager.get_file(file_id, sender_bot_id=owner).file_path
+        assert path is not None  # getFile gives a path; without one the file cannot be read
         if urlsplit(path).scheme:
             # urllib, not httpx: httpx logs every request URL at INFO, and this one holds the bot token.
             with urllib.request.urlopen(path, timeout=60) as response:
@@ -354,7 +358,8 @@ def _fetch_page(url: str) -> str | None:
         if parts.scheme not in ("http", "https") or not parts.hostname or time.monotonic() > deadline:
             return None
         port = parts.port or (443 if parts.scheme == "https" else 80)
-        addresses = [cast(str, info[4][0]) for info in socket.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)]
+        found = socket.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)
+        addresses = [cast(str, info[4][0]) for info in found]
         if not all(_is_public(address) for address in addresses):
             return None
         sock = socket.create_connection((addresses[0], port), timeout=wait())
@@ -416,18 +421,20 @@ class _Head(HTMLParser):
 
     def __init__(self) -> None:
         super().__init__()
-        self.title, self.meta, self._in_title = "", {}, False
+        self.title, self._in_title = "", False
+        self.meta: dict[str, str] = {}
 
-    def handle_starttag(self, tag, attrs) -> None:
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attributes = dict(attrs)
         self._in_title = tag == "title"
-        if tag == "meta" and attributes.get("content"):
+        content = attributes.get("content")
+        if tag == "meta" and content:
             name = attributes.get("property") or attributes.get("name") or ""
-            self.meta.setdefault(name.lower(), attributes["content"])
+            self.meta.setdefault(name.lower(), content)
 
-    def handle_endtag(self, tag) -> None:
+    def handle_endtag(self, tag: str) -> None:
         self._in_title = False
 
-    def handle_data(self, data) -> None:
+    def handle_data(self, data: str) -> None:
         if self._in_title:
             self.title += data

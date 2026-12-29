@@ -11,6 +11,7 @@ from collections.abc import Callable
 import httpx
 
 from .rows import BEIJING, Row
+from .shapes import Config, State
 
 log = logging.getLogger(__name__)
 
@@ -94,7 +95,7 @@ def split_parts(rows: list[Row]) -> list[list[Row]]:
 
 
 def count(
-    tally: dict | None,
+    tally: dict[str, float] | None,
     input: int = 0,
     cached: int = 0,
     output: int = 0,
@@ -111,7 +112,7 @@ def count(
 
 class Model:
     def __init__(
-        self, config: dict, state: dict, save: Callable[[], None], transport: httpx.BaseTransport | None = None
+        self, config: Config, state: State, save: Callable[[], None], transport: httpx.BaseTransport | None = None
     ) -> None:
         self.name = config["model"]
         self.prices = config["price_per_million"]
@@ -124,18 +125,20 @@ class Model:
             headers={"Authorization": f"Bearer {config['api_key']}"},
         )
 
-    def summarize(self, rows: list[Row], load_image: Callable[[Row], str | None], tally: dict | None = None) -> str:
+    def summarize(
+        self, rows: list[Row], load_image: Callable[[Row], str | None], tally: dict[str, float] | None = None
+    ) -> str:
         """``tally``, if given, is filled with the tokens, cost and status of every call made for this summary."""
         parts = split_parts(rows)
         if len(parts) == 1:
             content, estimate = self._content(rows, load_image), self._estimate(rows)
             final = self._call(SUMMARY, content, estimate, tally)
             # The check goes to the same instructions as a later turn after the day's messages and the summary.
-            earlier = [
+            earlier: list[dict[str, object]] = [
                 {"role": "user", "content": content},
                 {"role": "assistant", "content": [{"type": "output_text", "text": final}]},
             ]
-            check = [{"type": "input_text", "text": CHECK_ON_MESSAGES}]
+            check: list[dict[str, object]] = [{"type": "input_text", "text": CHECK_ON_MESSAGES}]
             return self._with_missed(final, tally, SUMMARY, check, estimate + len(final) + INSTRUCTION_TOKENS, earlier)
         notes = []
         for number, part in enumerate(parts, 1):
@@ -159,17 +162,17 @@ class Model:
             len(text) + INSTRUCTION_TOKENS,
             tally,
         )
-        check = [{"type": "input_text", "text": f"笔记：\n{text}\n\n总结：\n{final}"}]
+        check: list[dict[str, object]] = [{"type": "input_text", "text": f"笔记：\n{text}\n\n总结：\n{final}"}]
         return self._with_missed(final, tally, CHECK, check, len(text) + len(final) + INSTRUCTION_TOKENS)
 
     def _with_missed(
         self,
         final: str,
-        tally: dict | None,
+        tally: dict[str, float] | None,
         instructions: str,
-        content: list[dict],
+        content: list[dict[str, object]],
         estimate: int,
-        earlier: list[dict] | None = None,
+        earlier: list[dict[str, object]] | None = None,
     ) -> str:
         """One more call asks which subjects of the day the final left out and adds them to its closing point.
 
@@ -194,7 +197,7 @@ class Model:
             paragraphs.append("另外：" + missed)
         return "\n\n".join(paragraphs)
 
-    def overview(self, text: str, tally: dict | None = None) -> str:
+    def overview(self, text: str, tally: dict[str, float] | None = None) -> str:
         return self._call(OVERVIEW, [{"type": "input_text", "text": text}], len(text) + INSTRUCTION_TOKENS, tally)
 
     @staticmethod
@@ -202,9 +205,9 @@ class Model:
         return sum(row_tokens(row, worst=True) for row in rows) + INSTRUCTION_TOKENS
 
     @staticmethod
-    def _content(rows: list[Row], load_image: Callable[[Row], str | None]) -> list[dict]:
+    def _content(rows: list[Row], load_image: Callable[[Row], str | None]) -> list[dict[str, object]]:
         """Rows as text, each image right after its row; consecutive text is joined into one item."""
-        content: list[dict] = []
+        content: list[dict[str, object]] = []
         text: list[str] = []
         for row in rows:
             text.append(f"====================\n{row.key}\n{row.text}")
@@ -228,12 +231,12 @@ class Model:
     def _call(
         self,
         instructions: str,
-        content: list[dict],
+        content: list[dict[str, object]],
         estimate: int,
-        tally: dict | None = None,
+        tally: dict[str, float] | None = None,
         note: bool = False,
         effort: str | None = None,
-        earlier: list[dict] | None = None,
+        earlier: list[dict[str, object]] | None = None,
     ) -> str:
         """One call, retried on transient errors; its cost is added to the month's spend.
 
@@ -245,7 +248,7 @@ class Model:
         month = datetime.datetime.now(BEIJING).strftime("%Y-%m")
         worst = (estimate * self.prices["input"] + NO_USAGE_OUTPUT_TOKENS * self.prices["output"]) / 1e6
         for attempt in range(1, ATTEMPTS + 1):
-            body = {
+            body: dict[str, object] = {
                 "model": self.name,
                 "instructions": instructions,
                 "input": [*(earlier or []), {"role": "user", "content": content}],
