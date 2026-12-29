@@ -16,6 +16,7 @@ import os
 import re
 import threading
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, cast
 
 import httpx
 from ehforwarderbot import Message, coordinator, utils
@@ -27,13 +28,20 @@ from telegram.ext import ApplicationHandlerStop, CommandHandler, filters
 from .history import add_history
 from .model import Model
 from .rows import BEIJING, Row, Topic, load_image, message_link, read_day, read_links, read_pictures
+from .shapes import Config, Sent, State, Switch
 from .web import serve
+
+if TYPE_CHECKING:  # ETM is the master channel at run time, not a dependency of this package
+    import telegram
+    from efb_telegram_master import TelegramChannel
+    from efb_telegram_master.bot_manager import TelegramBotManager
+    from telegram.ext import ContextTypes
 
 __version__ = "0.1.0"
 
 log = logging.getLogger(__name__)
 
-DEFAULTS = {
+DEFAULTS: Config = {
     "api_key": None,
     "base_url": "https://api.openai.com/v1",
     "model": "gpt-6-luna",
@@ -64,7 +72,8 @@ def _linked(text: str, links: dict[str, str | None]) -> str:
 
     A bare message key such as ``m12`` that is in ``links`` becomes a link too: after several parts the model
     sometimes writes the keys as plain text."""
-    out, position = [], 0
+    out: list[str] = []
+    position = 0
     for match in LINK_OR_KEY_RE.finditer(text):
         out.append(html.escape(text[position : match.start()]))
         if match[3]:
@@ -116,11 +125,17 @@ def _cut(line: str, limit: int) -> list[str]:
 class Digest:
     """One day's run: read, summarize, post, and remember what was posted and spent in ``state.json``."""
 
-    def __init__(self, config: dict, data_dir: Path, bot_manager=None, transport: httpx.BaseTransport | None = None):
-        self.config = {**DEFAULTS, **config}
+    def __init__(
+        self,
+        config: dict[str, Any],
+        data_dir: Path,
+        bot_manager: TelegramBotManager | None = None,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        self.config = cast(Config, {**DEFAULTS, **config})
         self.data_dir = Path(data_dir)
         self.state_path = self.data_dir / "state.json"
-        self.state: dict = json.loads(self.state_path.read_text()) if self.state_path.exists() else {}
+        self.state: State = json.loads(self.state_path.read_text()) if self.state_path.exists() else {}
         self.state.setdefault("switches", {})  # chat -> {"group": on, "topics": {thread: on where it differs}}
         self.model = Model(self.config, self.state, self.save, transport)
         self._bot_manager = bot_manager
@@ -131,8 +146,8 @@ class Digest:
         self.running = threading.Lock()  # one run at a time: the daily one or one started by "on"
 
     @property
-    def bot_manager(self):
-        return self._bot_manager or coordinator.master.bot_manager
+    def bot_manager(self) -> TelegramBotManager:
+        return self._bot_manager or cast("TelegramChannel", coordinator.master).bot_manager
 
     def save(self) -> None:
         with self.lock:
@@ -142,8 +157,8 @@ class Digest:
 
     def is_on(self, chat: str, thread: str | None) -> bool:
         """General's own rows (thread None) follow the group switch."""
-        switch = self.state["switches"].get(chat, {})
-        return switch.get("topics", {}).get(thread, switch.get("group", False))
+        switch: Switch = self.state["switches"].get(chat, {"group": False, "topics": {}})
+        return switch["topics"].get(thread or "", switch["group"])  # "" is no Topic's id
 
     def switch(self, chat: str, thread: str | None, on: bool) -> None:
         """In General: the whole group, dropping per-Topic choices. In a Topic: that Topic, kept only where it
@@ -171,15 +186,17 @@ class Digest:
         handler = CommandHandler("digest", self.command, filters=only_new)
         bot_manager.dispatcher.add_handler(handler, group=COMMAND_GROUP)
 
-    async def command(self, update, context) -> None:
+    async def command(self, update: telegram.Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Always stops the update here, even on an error: otherwise ETM forwards the command to the bridged chat."""
         try:
-            await asyncio.to_thread(self.on_command, update.effective_message, context.args)
+            message = update.effective_message
+            assert message is not None  # the handler's filter takes new messages only
+            await asyncio.to_thread(self.on_command, message, context.args)
         except Exception:
             log.exception("Chat digest command failed")
         raise ApplicationHandlerStop
 
-    def on_command(self, message, args: list[str]) -> None:
+    def on_command(self, message: telegram.Message, args: list[str] | None) -> None:
         chat = str(message.chat.id)
         thread = str(message.message_thread_id) if message.is_topic_message else None
         text, run, day = USAGE, False, yesterday()
@@ -253,7 +270,7 @@ class Digest:
 
     def digest_chat(self, chat: str, day: datetime.date, thread: str | None = None) -> None:
         sent, dry = self.state["sent"], self.config["dry_run"]
-        entries = []
+        entries: list[Sent] = []
         for topic in read_day(chat, day):
             if len(topic.rows) <= MIN_ROWS or not self.is_on(chat, topic.thread) or thread not in (None, topic.thread):
                 continue
@@ -265,7 +282,7 @@ class Digest:
             entries.append(entry)
         done = [entry for entry in entries if entry["ok"]]
         key = f"{chat}/overview"
-        group = self.state["switches"].get(chat, {}).get("group")
+        group = self.state["switches"].get(chat, {"group": False, "topics": {}})["group"]
         if thread or not group or len(done) < 2 or key in sent:  # the overview belongs to the group switch only
             return
         links = {
@@ -276,7 +293,7 @@ class Digest:
             f"t{number} 《{entry['name']}》\n" + LINK_RE.sub(r"[\1]", entry["text"])
             for number, entry in enumerate(done, 1)
         )
-        usage: dict = {}
+        usage: dict[str, float] = {}
         try:
             answer = self.model.overview(text, usage)
         except Exception:
@@ -289,8 +306,8 @@ class Digest:
             sent[key] = {"ok": ok, "id": message_id}
             self.save()
 
-    def _digest_topic(self, chat: str, topic: Topic, day: datetime.date) -> dict:
-        usage: dict = {}
+    def _digest_topic(self, chat: str, topic: Topic, day: datetime.date) -> Sent:
+        usage: dict[str, float] = {}
         try:
             read_pictures(topic.rows, self.bot_manager)
             read_links(topic.rows)
@@ -305,7 +322,13 @@ class Digest:
         return {"ok": ok, "id": message_id, "thread": topic.thread, "name": topic.name, "text": answer}
 
     def _post(
-        self, chat: str, thread: str | None, name: str | None, texts: list[str], day: datetime.date, usage: dict
+        self,
+        chat: str,
+        thread: str | None,
+        name: str | None,
+        texts: list[str],
+        day: datetime.date,
+        usage: dict[str, float],
     ) -> tuple[bool, int | None]:
         """Send (or, in a dry run, only record) the messages in order and return the first one's id; ``name`` is the
         Topic's name, None for the overview; ``usage`` is the tally of the model calls. A failed message stops the
@@ -350,7 +373,7 @@ class ChatDigestMiddleware(Middleware):
     middleware_name = "Chat Digest"
     __version__ = __version__
 
-    def __init__(self, instance_id: InstanceID | None = None):
+    def __init__(self, instance_id: InstanceID | None = None) -> None:
         super().__init__(instance_id)
         path = utils.get_config_path(self.middleware_id)
         config = (YAML(typ="safe").load(path) if path.exists() else None) or {}
@@ -358,7 +381,7 @@ class ChatDigestMiddleware(Middleware):
         web_port = config.get("web_port", DEFAULTS["web_port"])
         if web_port:  # before the checks below, so past summaries stay viewable while the plugin is idle
             try:
-                serve(data_dir, web_port, {**DEFAULTS, **config})
+                serve(data_dir, web_port, cast(Config, {**DEFAULTS, **config}))
             except (OSError, TypeError, OverflowError) as error:  # a taken port; a text or out-of-range number
                 log.warning("Chat digest: web page not started on port %s: %s", web_port, error)
         config["api_key"] = config.get("api_key") or os.environ.get("CHAT_DIGEST_API_KEY")

@@ -9,10 +9,12 @@ import logging
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import cast
 from urllib.parse import parse_qs, quote, urlsplit
 
 from .history import read_history
 from .rows import BEIJING, message_link
+from .shapes import Config, Record, State
 
 log = logging.getLogger(__name__)
 
@@ -25,10 +27,15 @@ STYLE = (
 e = html.escape
 
 
-def serve(data_dir: Path, port: int, config: dict) -> ThreadingHTTPServer:
+class Server(ThreadingHTTPServer):
+    data_dir: Path
+    config: Config
+
+
+def serve(data_dir: Path, port: int, config: Config) -> ThreadingHTTPServer:
     """Start the page in a daemon thread; ``port`` 0 picks a free one. Raises OSError if the port is taken."""
 
-    server = ThreadingHTTPServer(("127.0.0.1", port), Page)  # the host is deliberately not configurable
+    server = Server(("127.0.0.1", port), Page)  # the host is deliberately not configurable
     server.data_dir, server.config = Path(data_dir), config
     threading.Thread(target=server.serve_forever, name="chat digest web", daemon=True).start()
     return server
@@ -39,7 +46,8 @@ class Page(BaseHTTPRequestHandler):
         host = self.headers.get("Host", "")
         if (host.rsplit(":", 1)[0] if ":" in host else host) not in HOSTS:
             return self.send_error(403)  # a web page open in the browser could point its own name at 127.0.0.1
-        self.data_dir, self.config = self.server.data_dir, self.server.config
+        server = cast(Server, self.server)  # serve() is the only one that uses this handler
+        self.data_dir, self.config = server.data_dir, server.config
         url = urlsplit(self.path)
         query = parse_qs(url.query).get("q", [""])[0].strip()
         records = [r for r in read_history(self.data_dir) if query.lower() in ((r["name"] or "") + r["html"]).lower()]
@@ -63,12 +71,12 @@ class Page(BaseHTTPRequestHandler):
 
     do_POST = do_PUT = do_PATCH = do_DELETE = _not_allowed
 
-    def log_message(self, *args) -> None:
+    def log_message(self, format: str, *args: object) -> None:
         pass
 
     def status(self) -> str:
         try:
-            state = json.loads((self.data_dir / "state.json").read_text())
+            state: State = json.loads((self.data_dir / "state.json").read_text())
         except (OSError, ValueError):
             return "no state yet"
         month = datetime.datetime.now(BEIJING).strftime("%Y-%m")
@@ -84,7 +92,7 @@ class Page(BaseHTTPRequestHandler):
         return line + ("; dry run" if self.config["dry_run"] else "")
 
     @staticmethod
-    def usage(usage: dict | None) -> str:
+    def usage(usage: dict[str, float] | None) -> str:
         """One line of the model calls behind a summary; records from before it was kept have none."""
         if not usage:
             return ""
@@ -94,7 +102,7 @@ class Page(BaseHTTPRequestHandler):
         )
         return f"<p><small>{e(line)}{', incomplete' if usage['incomplete'] else ''}</small></p>"
 
-    def index(self, records: list[dict], query: str) -> str:
+    def index(self, records: list[Record], query: str) -> str:
         days: dict[str, int] = {}
         for record in sorted(records, key=lambda r: r["day"], reverse=True):
             days[record["day"]] = days.get(record["day"], 0) + 1
@@ -108,8 +116,8 @@ class Page(BaseHTTPRequestHandler):
             f"<ul>{rows or '<li>nothing yet</li>'}</ul>"
         )
 
-    def day(self, day: str, records: list[dict], query: str) -> str:
-        chats: dict[str, list[dict]] = {}
+    def day(self, day: str, records: list[Record], query: str) -> str:
+        chats: dict[str, list[Record]] = {}
         for record in sorted((r for r in records if r["day"] == day), key=lambda r: not r["overview"]):
             chats.setdefault(record["chat"], []).append(record)
         out = [f'<p><a href="/?q={quote(query)}">all days</a></p><h1>{e(day)}</h1>']
@@ -123,5 +131,6 @@ class Page(BaseHTTPRequestHandler):
                 elif not r["dry_run"]:
                     badges += ' <span class="badge">not posted</span>'
                 title = "Overview" if r["overview"] else r["name"]
+                assert title is not None  # only the overview's record has no name
                 out.append(f'<h3>{e(title)}{badges}</h3>{self.usage(r.get("usage"))}<div class="msg">{r["html"]}</div>')
         return "".join(out) if chats else "".join(out) + "<p>nothing for this day</p>"

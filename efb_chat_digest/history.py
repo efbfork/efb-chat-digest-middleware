@@ -6,11 +6,13 @@ import json
 import logging
 from pathlib import Path
 
+from .shapes import Record
+
 log = logging.getLogger(__name__)
 FILE = "history.jsonl"
 
 
-def add_history(data_dir: Path, record: dict) -> None:
+def add_history(data_dir: Path, record: Record) -> None:
     try:
         with (Path(data_dir) / FILE).open("a", encoding="utf-8") as file:
             file.write(json.dumps(record, ensure_ascii=False) + "\n")
@@ -18,13 +20,13 @@ def add_history(data_dir: Path, record: dict) -> None:
         log.exception("Could not write the summary to %s", FILE)
 
 
-def read_history(data_dir: Path) -> list[dict]:
+def read_history(data_dir: Path) -> list[Record]:
     """The latest record of each (day, chat, Topic or overview, dry run); a line that does not parse is skipped."""
     try:
         lines = (Path(data_dir) / FILE).read_text(encoding="utf-8", errors="replace").splitlines()
     except FileNotFoundError:
         return []
-    latest: dict[tuple, dict] = {}
+    latest: dict[tuple[object, ...], Record] = {}
     for line in lines:
         try:
             record = json.loads(line)

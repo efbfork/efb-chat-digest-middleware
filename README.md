@@ -143,12 +143,12 @@ failed (the model gave no answer, or Telegram refused the message) is logged and
 overview, if there is one, ends with the number of such Topics. To post yesterday's summaries again, stop EFB, delete
 the `day` key from `state.json`, and start EFB. Older days cannot be re-run.
 
-## Tests
+## Development
 
 The tests build ETM's real tables in SQLite and fake only the model's HTTP endpoint and the Telegram bot.
 
 ```bash
-uv venv -p 3.10 && uv pip install ehforwarderbot \
-    git+https://github.com/Ovler-Young/efb-telegram-master@dev -e '.[tests]'
-.venv/bin/python -m pytest
+uv sync
+uv run pytest
+uv run pyrefly check
 ```
