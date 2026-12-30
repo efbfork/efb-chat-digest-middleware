@@ -9,7 +9,7 @@ import logging
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import cast
+from typing import cast, override
 from urllib.parse import parse_qs, quote, urlsplit
 
 from .history import read_history
@@ -71,6 +71,7 @@ class Page(BaseHTTPRequestHandler):
 
     do_POST = do_PUT = do_PATCH = do_DELETE = _not_allowed
 
+    @override
     def log_message(self, format: str, *args: object) -> None:
         pass
 

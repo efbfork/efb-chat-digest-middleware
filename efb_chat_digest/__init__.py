@@ -16,7 +16,7 @@ import os
 import re
 import threading
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, cast, override
 
 import httpx
 from ehforwarderbot import Message, coordinator, utils
@@ -392,5 +392,6 @@ class ChatDigestMiddleware(Middleware):
             return
         threading.Thread(target=self.digest.loop, name="chat digest", daemon=True).start()
 
+    @override
     def process_message(self, message: Message) -> Message | None:
         return message

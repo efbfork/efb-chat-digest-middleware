@@ -23,7 +23,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, cast, override
 from urllib.parse import parse_qsl, quote, urljoin, urlsplit
 
 from efb_telegram_master.db import MsgLog, SlaveChatInfo, TopicAssoc, database
@@ -424,6 +424,7 @@ class _Head(HTMLParser):
         self.title, self._in_title = "", False
         self.meta: dict[str, str] = {}
 
+    @override
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attributes = dict(attrs)
         self._in_title = tag == "title"
@@ -432,9 +433,11 @@ class _Head(HTMLParser):
             name = attributes.get("property") or attributes.get("name") or ""
             self.meta.setdefault(name.lower(), content)
 
+    @override
     def handle_endtag(self, tag: str) -> None:
         self._in_title = False
 
+    @override
     def handle_data(self, data: str) -> None:
         if self._in_title:
             self.title += data
