@@ -26,7 +26,7 @@ an ETM admin types `/digest on` (see [Switch on and off](#switch-on-and-off)).
 
 ## Requirements
 
-- Python 3.10 or newer, ehforwarderbot 2.1.1 or newer.
+- Python 3.12 or newer, ehforwarderbot 2.1.1 or newer.
 - `ffmpeg` and `ffprobe` on the `PATH`, for the frame of an animation (ETM needs them too).
 - ETM from the Ovler-Young fork, commit `2c88c8a` or newer (branch `dev`). The plugin reads ETM's message log
   models and its live-aggregate format, and posts through ETM's `bot_manager`, so it does not work with the ETM

@@ -23,7 +23,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, cast, override
 from urllib.parse import parse_qsl, quote, urljoin, urlsplit
 
 from efb_telegram_master.db import MsgLog, SlaveChatInfo, TopicAssoc, database
@@ -167,7 +167,7 @@ def _body(row: MsgLog, names: dict[str, str]) -> str:
     if getattr(card, "url", None):
         body += f"\n[{getattr(card, 'title', '') or ''}] {card.url}"
     assert row.time is not None  # read_day selects by time, so a row without one is never read
-    time = row.time.replace(tzinfo=datetime.timezone.utc).astimezone(BEIJING).strftime("%H:%M")
+    time = row.time.replace(tzinfo=datetime.UTC).astimezone(BEIJING).strftime("%H:%M")
     # A row sent from Telegram into the chat has "You" as its member; ETM stores the sender's name in the pickle.
     name = (
         _member_name(row.slave_member_uid, names)
@@ -424,6 +424,7 @@ class _Head(HTMLParser):
         self.title, self._in_title = "", False
         self.meta: dict[str, str] = {}
 
+    @override
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attributes = dict(attrs)
         self._in_title = tag == "title"
@@ -432,9 +433,11 @@ class _Head(HTMLParser):
             name = attributes.get("property") or attributes.get("name") or ""
             self.meta.setdefault(name.lower(), content)
 
+    @override
     def handle_endtag(self, tag: str) -> None:
         self._in_title = False
 
+    @override
     def handle_data(self, data: str) -> None:
         if self._in_title:
             self.title += data
