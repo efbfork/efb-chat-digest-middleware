@@ -167,7 +167,7 @@ def _body(row: MsgLog, names: dict[str, str]) -> str:
     if getattr(card, "url", None):
         body += f"\n[{getattr(card, 'title', '') or ''}] {card.url}"
     assert row.time is not None  # read_day selects by time, so a row without one is never read
-    time = row.time.replace(tzinfo=datetime.timezone.utc).astimezone(BEIJING).strftime("%H:%M")
+    time = row.time.replace(tzinfo=datetime.UTC).astimezone(BEIJING).strftime("%H:%M")
     # A row sent from Telegram into the chat has "You" as its member; ETM stores the sender's name in the pickle.
     name = (
         _member_name(row.slave_member_uid, names)
